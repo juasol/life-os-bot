@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""健康ダッシュボードを最新データで作り直す（ワンコマンド）。
+
+手順:
+    1. スプレッドシートの健康タブを読む（既存の sheets.py の接続を再利用・読み取りのみ）
+    2. dashboard/template.html のプレースホルダ __DATA__ に流し込む
+    3. dashboard/health_dashboard.html を書き出す（※個人データを含むので gitignore 済み）
+
+使い方:
+    python refresh_dashboard.py
+
+出力した HTML を Artifact として（再）公開するのは Claude 側の操作。
+"""
+
+import csv
+import io
+import json
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()  # .env の GOOGLE_SHEET_ID / GOOGLE_CREDENTIALS_JSON を読む
+
+import sheets  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATE = os.path.join(HERE, "dashboard", "template.html")
+OUT = os.path.join(HERE, "dashboard", "health_dashboard.html")
+
+# 健康関連のワークシート（体調ログ＋体重）
+TABS = [
+    sheets.WS_WEIGHT, sheets.WS_SLEEP, sheets.WS_STOOL, sheets.WS_GUT,
+    sheets.WS_MEAL, sheets.WS_COFFEE, sheets.WS_FOCUS, sheets.WS_MOOD,
+]
+
+
+def collect() -> dict:
+    """各タブの {header, rows} を集めて返す（空行は除外）。"""
+    if sheets._connect() is None:
+        raise SystemExit(
+            "スプレッドシートに接続できませんでした。"
+            "credentials.json（または GOOGLE_CREDENTIALS_JSON）と GOOGLE_SHEET_ID を確認してください。"
+        )
+    data: dict = {}
+    for name in TABS:
+        ws = sheets._ws(name)
+        values = ws.get_all_values() if ws is not None else []
+        header = values[0] if values else []
+        rows = [r for r in values[1:] if any(str(c).strip() for c in r)]
+        data[name] = {"header": header, "rows": rows}
+    return data
+
+
+def main() -> None:
+    data = collect()
+    blob = json.dumps(data, ensure_ascii=False)
+    if "</script" in blob.lower():
+        raise SystemExit("データ内に </script> が含まれており安全に埋め込めません。")
+
+    with io.open(TEMPLATE, encoding="utf-8") as f:
+        tpl = f.read()
+    if "__DATA__" not in tpl:
+        raise SystemExit("テンプレートにプレースホルダ __DATA__ が見つかりません。")
+
+    html = tpl.replace("__DATA__", blob)
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with io.open(OUT, "w", encoding="utf-8") as f:
+        f.write(html)
+
+    total = sum(len(d["rows"]) for d in data.values())
+    print("ダッシュボードを更新しました。")
+    for name in TABS:
+        print(f"  {name.ljust(8)} {len(data[name]['rows']):>5} 行")
+    print(f"  合計 {total} 行")
+    print(f"\n出力: {OUT}")
+    print("→ この HTML を Claude に『ダッシュボードを更新して』と伝えて再公開してください。")
+
+
+if __name__ == "__main__":
+    main()

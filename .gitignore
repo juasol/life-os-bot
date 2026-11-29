@@ -7,6 +7,13 @@ credentials.json
 # ログ
 bot.log
 
+# 健康データの書き出し・生成物（個人データなので公開リポジトリに入れない）
+exports/
+dashboard/health_dashboard.html
+*.db
+*.sqlite
+*.sqlite3
+
 # Python
 __pycache__/
 *.pyc
@@ -17,3 +24,6 @@ venv/
 
 # Claude Code のローカル設定
 .claude/settings.local.json
+
+# ローカル起動の退避ファイル
+_startup_shortcut_backup.lnk
