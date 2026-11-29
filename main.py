@@ -662,20 +662,25 @@ async def handle_money(message: discord.Message):
 
     text = message.content.strip()
 
+    today_str = datetime.now(JST).strftime("%Y-%m-%d")
     instruction = (
-        "支出の情報から『金額（整数の円）』『ジャンル』『備考』『負担者』を抽出してください。"
+        "支出の情報から『金額（整数の円）』『ジャンル』『備考』『負担者』『日付』を抽出してください。"
         "ジャンルは 食費 / 日用品 / 交通費 / 交際費 / 娯楽 / 医療 / 衣服 / 住居 / 通信 / その他 "
         "から最も近いものを1つ選んでください。備考は店名や品目など簡潔に。"
         "負担者は、家計・家族共用・世帯の支出（家賃/光熱費/日用品のまとめ買い/家族の外食 など、"
         "または文中に『家』『家用』『家族』『共用』等がある）なら『家』、"
         "それ以外（本人個人の支出）やどちらとも判断できない場合は『自分』としてください。"
-        "必ず次の形式の1行だけで返してください: 金額|ジャンル|備考|負担者  "
-        "例: 1200|食費|ランチ|自分  例: 8000|住居|電気代|家  読み取れない場合は: 0|その他|不明|自分"
+        f"日付はレシートや明細に印字された支払日を YYYY-MM-DD 形式で。今日は {today_str} です。"
+        "年が印字されていなければ最も自然な直近の年を補ってください。"
+        "日付が読み取れない場合のみ『不明』としてください。"
+        "必ず次の形式の1行だけで返してください: 金額|ジャンル|備考|負担者|日付  "
+        f"例: 1200|食費|ランチ|自分|{today_str}  例: 8000|住居|電気代|家|2026-10-15  "
+        "読み取れない場合は: 0|その他|不明|自分|不明"
     )
 
     if images:
         data, media_type = await download_attachment(images[0])
-        hint = f"\n\nユーザーのメモ（負担者の判断に使う）: {text}" if text else ""
+        hint = f"\n\nユーザーのメモ（負担者・日付の判断に使う）: {text}" if text else ""
         result = await claude_vision(
             data, media_type,
             "この画像はレシートまたは支払いのスクリーンショットです。" + instruction + hint,
@@ -686,29 +691,46 @@ async def handle_money(message: discord.Message):
             return
         result = await claude_text(f"次の支出メモから情報を抽出してください。{instruction}\n\n{text}")
 
-    amount, genre, note, payer = _parse_expense(result)
+    amount, genre, note, payer, date_str = _parse_expense(result)
     if amount is None:
         await message.reply(f"金額を読み取れませんでした（解析結果: {result}）")
         return
-    sheets.add_expense(amount, genre, note, payer=payer)
+    when = _resolve_expense_date(date_str)
+    eff_date = (when or datetime.now(JST)).strftime("%Y-%m-%d")
+    sheets.add_expense(amount, genre, note, payer=payer, when=when)
     detail = " / ".join(x for x in (genre, note) if x)
-    await message.reply(f"記録しました（[{payer}] {amount:,}円 / {detail}）")
+    await message.reply(f"記録しました（{eff_date} / [{payer}] {amount:,}円 / {detail}）")
 
 
-def _parse_expense(result: str) -> tuple[int | None, str, str, str]:
+def _parse_expense(result: str) -> tuple[int | None, str, str, str, str]:
     line = (result or "").strip().splitlines()[0] if result.strip() else ""
     if "|" not in line:
-        return None, "", "", "自分"
+        return None, "", "", "自分", ""
     fields = [f.strip() for f in line.split("|")]
     amount_str = fields[0] if len(fields) > 0 else ""
     genre = fields[1] if len(fields) > 1 else ""
     note = fields[2] if len(fields) > 2 else ""
     payer = fields[3] if len(fields) > 3 else ""
+    date_str = fields[4] if len(fields) > 4 else ""
     payer = "家" if payer == "家" else "自分"  # 想定外の値は自分に寄せる
     digits = re.sub(r"[^\d]", "", amount_str)
     if not digits or int(digits) == 0:
-        return None, genre, note, payer
-    return int(digits), genre or "その他", note or "不明", payer
+        return None, genre, note, payer, date_str
+    return int(digits), genre or "その他", note or "不明", payer, date_str
+
+
+def _resolve_expense_date(date_str: str) -> datetime | None:
+    """抽出した日付文字列を datetime に変換する。
+
+    読み取れない／未来日（OCR誤読など）の場合は None を返し、呼び出し側で今日扱いにする。
+    """
+    try:
+        d = datetime.strptime((date_str or "").strip(), "%Y-%m-%d")
+    except ValueError:
+        return None
+    if d.date() > datetime.now(JST).date():  # 未来日付は今日に寄せる
+        return None
+    return d
 
 
 async def handle_idea(message: discord.Message):
