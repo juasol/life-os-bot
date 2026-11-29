@@ -8,8 +8,10 @@
     GOOGLE_SHEET_ID    スプレッドシート ID（シート連携実装後に使用）
 """
 
+import asyncio
 import base64
 import calendar
+import io
 import json
 import logging
 import os
@@ -311,6 +313,8 @@ async def weekly_health_report_post():
     logger.info("週次の体調レポートを実行")
     start = (now - timedelta(days=6)).date()  # 今日を含む直近7日間
     await send_health_report(start, now.date(), "直近7日間")
+    # 最新データで作ったダッシュボードHTMLも添付（全期間・相関つき）
+    await send_dashboard_file(now)
 
 
 @morning_post.before_loop
@@ -1570,16 +1574,72 @@ async def send_health_report(start: date, end: date, period: str) -> None:
             await ch.send(chunk)
 
 
+def build_dashboard_html() -> str | None:
+    """dashboard/template.html に最新の健康データを流し込んだ HTML を返す。失敗時 None。
+
+    生成物は個人データを含むため保存せずメモリ上で返す（Discord 添付用）。
+    """
+    tpl_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "dashboard", "template.html")
+    if not os.path.exists(tpl_path):
+        logger.warning("ダッシュボードテンプレートが見つかりません: %s", tpl_path)
+        return None
+    tabs = [sheets.WS_WEIGHT, sheets.WS_SLEEP, sheets.WS_STOOL, sheets.WS_GUT,
+            sheets.WS_MEAL, sheets.WS_COFFEE, sheets.WS_FOCUS, sheets.WS_MOOD]
+    data: dict = {}
+    for name in tabs:
+        ws = sheets._ws(name)
+        values = ws.get_all_values() if ws is not None else []
+        header = values[0] if values else []
+        rows = [r for r in values[1:] if any(str(c).strip() for c in r)]
+        data[name] = {"header": header, "rows": rows}
+    blob = json.dumps(data, ensure_ascii=False)
+    if "</script" in blob.lower():
+        logger.warning("データに </script> が含まれ、安全に埋め込めません。")
+        return None
+    try:
+        with open(tpl_path, encoding="utf-8") as f:
+            tpl = f.read()
+    except OSError as e:
+        logger.exception("テンプレート読み込みに失敗: %s", e)
+        return None
+    if "__DATA__" not in tpl:
+        logger.warning("テンプレートにプレースホルダ __DATA__ がありません。")
+        return None
+    return tpl.replace("__DATA__", blob)
+
+
+async def send_dashboard_file(when: datetime) -> None:
+    """最新データでダッシュボード HTML を生成し、CHANNEL_REPORT に添付送信する。"""
+    html = await asyncio.to_thread(build_dashboard_html)
+    if not html:
+        logger.warning("ダッシュボード生成をスキップ（テンプレート/データ未取得）")
+        return
+    fname = f"からだログ_{when.strftime('%Y%m%d')}.html"
+    for ch in find_channels_by_name(CH_REPORT):
+        await ch.send(
+            "📊 今週のダッシュボードです。ファイルをダウンロードして"
+            "ブラウザで開くと、グラフと相関を見られます。",
+            file=discord.File(io.BytesIO(html.encode("utf-8")), filename=fname),
+        )
+
+
 async def handle_report(message: discord.Message):
     """「レポート」チャンネルでキーワードに応じて体調レポートを即時生成する。
 
     定期送信（日曜21時／月末21時）を待たずに、その場で確認できる。
+      ダッシュボード       → 最新データのダッシュボードHTMLを添付
       体調 / 週次        → 直近7日間
       月次 / 今月         → 今月（1日〜今日の途中経過）
       先月               → 先月（1ヶ月分）
     """
     text = message.content.strip()
     today = datetime.now(JST).date()
+
+    if any(k in text for k in ("ダッシュボード", "dashboard")):
+        await message.reply("📊 最新データでダッシュボードを作成します…少々お待ちください")
+        await send_dashboard_file(datetime.now(JST))
+        return
 
     if "先月" in text:
         py, pm = (today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)
