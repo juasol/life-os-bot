@@ -1,0 +1,12 @@
+# 1日2回（朝・昼, JST）。VM のタイムゾーンが UTC でも JST で発火する。
+[Unit]
+Description=Run Oura sync twice a day
+
+[Timer]
+OnCalendar=*-*-* 07:40:00 Asia/Tokyo
+OnCalendar=*-*-* 12:10:00 Asia/Tokyo
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -47,6 +47,8 @@ WS_MEAL = "食事"
 WS_COFFEE = "コーヒー"
 WS_FOCUS = "集中"
 WS_MOOD = "気分"
+# Oura Ring（oura_sync.py が自動で upsert する。手入力しない）
+WS_OURA = "oura_daily"
 # 設定（キー・値ストア）
 WS_SETTINGS = "設定"
 
@@ -67,6 +69,17 @@ WORKSHEETS: dict[str, list[str]] = {
     WS_FOCUS: ["日付", "午前", "午後"],
     WS_MOOD: ["日付", "スコア", "メモ"],
     WS_SETTINGS: ["設定", "値"],
+    # 時間系は分（Oura API は秒で返すので換算）。bedtime は現地時刻 "YYYY-MM-DD HH:MM"。
+    WS_OURA: [
+        "date", "sleep_score", "readiness_score",
+        "total_sleep_min", "time_in_bed_min", "efficiency",
+        "deep_min", "rem_min", "light_min", "awake_min", "latency_min",
+        "bedtime_start", "bedtime_end",
+        "avg_hrv", "lowest_hr", "avg_hr", "temp_deviation",
+        "nap_count", "nap_min",
+        "steps", "active_calories",
+        "fetched_at",
+    ],
 }
 
 # 「完了」とみなす値
@@ -661,6 +674,59 @@ def get_health_stats(start: date, end: date) -> dict:
     }
 
     return stats
+
+
+def upsert_by_date(sheet_name: str, rows: list[list]) -> dict:
+    """A列の日付をキーに upsert する（既存行は上書き、無ければ追記）。
+
+    - 新しい値が空（"" / None）のセルは既存値を残す（同期遅れで一部だけ取れた場合に消さない）。
+    - 書き込みは batch_update（既存行）と append_rows（新規行）の最大2回の API 呼び出しにまとめる。
+    - 値は RAW で書く（"2026-12-03" や "23:41" を Sheets に勝手に変換させない）。
+    返り値: {"updated": n, "appended": n, "unchanged": n}
+    """
+    ws = _ws(sheet_name)
+    if ws is None:
+        raise RuntimeError(f"ワークシート {sheet_name} に接続できません")
+    from gspread.utils import rowcol_to_a1
+
+    header = WORKSHEETS.get(sheet_name) or ws.row_values(1)
+    width = len(header)
+    values = ws.get_all_values()
+    index: dict[str, int] = {}
+    for i, r in enumerate(values[1:], start=2):
+        d = _parse_date(r[0] if r else "")
+        if d:
+            index.setdefault(d.strftime("%Y-%m-%d"), i)  # 重複があれば最初の行を正とする
+
+    def norm(row: list) -> list[str]:
+        row = ["" if v is None else str(v) for v in row][:width]
+        return row + [""] * (width - len(row))
+
+    updates, appends = [], []
+    unchanged = 0
+    for new in rows:
+        new = norm(new)
+        key = new[0]
+        if index.get(key) == -1:
+            continue  # 同一バッチ内の重複
+        if key in index:
+            r = index[key]
+            old = norm(values[r - 1])
+            merged = [n if n != "" else o for n, o in zip(new, old)]
+            # fetched_at 以外が同じなら書かない（無駄な API 呼び出しを避ける）
+            if merged[:-1] == old[:-1]:
+                unchanged += 1
+                continue
+            updates.append({"range": f"A{r}:{rowcol_to_a1(r, width)}", "values": [merged]})
+        else:
+            appends.append(new)
+            index[key] = -1  # 同一バッチ内の重複追記を防ぐ
+    if updates:
+        ws.batch_update(updates, value_input_option="RAW")
+    if appends:
+        appends.sort(key=lambda r: r[0])
+        ws.append_rows(appends, value_input_option="RAW")
+    return {"updated": len(updates), "appended": len(appends), "unchanged": unchanged}
 
 
 # ---------------------------------------------------------------------------

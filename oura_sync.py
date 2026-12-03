@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Oura → Google Sheets（oura_daily）同期
+
+直近 N 日（既定3日）を毎回取得し、日付キーで upsert する。確定遅れ（アプリ同期待ち）は
+次回以降の実行で自然に上書きされる。
+
+呼び出し元:
+  - systemd timer（朝・昼）:  python oura_sync.py --retry
+  - refresh_dashboard.py 冒頭: oura_sync.sync()
+  - Discord Bot の /oura sync:  oura_sync.sync()（asyncio.to_thread 経由）
+  - 初回バックフィル:          python oura_sync.py --days 90
+
+エンドポイントとフィールド（Oura OpenAPI 1.43 で確認済み）:
+  daily_sleep     : day, score
+  daily_readiness : day, score, temperature_deviation(℃)
+  sleep           : day, type, total_sleep_duration / time_in_bed / deep_sleep_duration /
+                    rem_sleep_duration / light_sleep_duration / awake_time / latency（すべて秒）,
+                    efficiency, bedtime_start, bedtime_end, average_hrv, lowest_heart_rate,
+                    average_heart_rate
+  daily_activity  : day, steps, active_calories
+
+メイン睡眠の判定:
+  type が long_sleep / sleep のうち、long_sleep を優先し、その中で total_sleep_duration 最大の1件。
+  それ以外の有効な睡眠（sleep / late_nap）は nap_count / nap_min に集計。
+  deleted（ユーザー削除）と rest（誤検出として却下）は除外。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+import urllib.request
+from datetime import date, datetime, timedelta
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+import oura_client
+from oura_client import OuraClient, OuraReauthRequired
+
+logger = logging.getLogger("life-os-bot.oura")
+
+JST = ZoneInfo("Asia/Tokyo")
+VALID_SLEEP_TYPES = {"long_sleep", "sleep", "late_nap"}
+
+RETRY_INTERVAL_SEC = 30 * 60
+RETRY_MAX = 4
+
+
+# ---------------------------------------------------------------------------
+# 整形
+# ---------------------------------------------------------------------------
+def _min(sec) -> Optional[int]:
+    return None if sec is None else int(round(sec / 60))
+
+
+def _local_hm(ts) -> str:
+    """LocalizedDateTime（例 2026-12-02T23:41:00+09:00）→ "2026-12-02 23:41"（記録時の現地時刻）。"""
+    if not ts:
+        return ""
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return str(ts)
+
+
+def pick_main_sleep(periods: list[dict]) -> tuple[Optional[dict], list[dict]]:
+    """その日の sleep ドキュメント群から (メイン睡眠, その他の有効睡眠) を返す。"""
+    valid = [p for p in periods if p.get("type") in VALID_SLEEP_TYPES]
+    if not valid:
+        return None, []
+    cands = [p for p in valid if p.get("type") == "long_sleep"] or \
+            [p for p in valid if p.get("type") == "sleep"]
+    if not cands:
+        return None, valid
+    main = max(cands, key=lambda p: p.get("total_sleep_duration") or 0)
+    return main, [p for p in valid if p is not main]
+
+
+def build_rows(daily_sleep: list[dict], readiness: list[dict], sleep: list[dict],
+               activity: list[dict], days: list[str], fetched_at: str) -> list[list]:
+    by = lambda docs: {d.get("day"): d for d in docs}  # noqa: E731
+    ds, rd, ac = by(daily_sleep), by(readiness), by(activity)
+    sl: dict[str, list[dict]] = {}
+    for p in sleep:
+        sl.setdefault(p.get("day"), []).append(p)
+
+    rows = []
+    for day in days:
+        main, others = pick_main_sleep(sl.get(day, []))
+        m = main or {}
+        r = rd.get(day, {})
+        temp = r.get("temperature_deviation")
+        if temp is None and m.get("readiness"):
+            temp = (m.get("readiness") or {}).get("temperature_deviation")
+        row = [
+            day,
+            ds.get(day, {}).get("score"),
+            r.get("score"),
+            _min(m.get("total_sleep_duration")),
+            _min(m.get("time_in_bed")),
+            m.get("efficiency"),
+            _min(m.get("deep_sleep_duration")),
+            _min(m.get("rem_sleep_duration")),
+            _min(m.get("light_sleep_duration")),
+            _min(m.get("awake_time")),
+            _min(m.get("latency")),
+            _local_hm(m.get("bedtime_start")),
+            _local_hm(m.get("bedtime_end")),
+            m.get("average_hrv"),
+            m.get("lowest_heart_rate"),
+            None if m.get("average_heart_rate") is None else round(m["average_heart_rate"], 1),
+            None if temp is None else round(temp, 2),
+            len(others) if main or others else None,
+            sum(_min(p.get("total_sleep_duration")) or 0 for p in others) if others else (0 if main else None),
+            ac.get(day, {}).get("steps"),
+            ac.get(day, {}).get("active_calories"),
+            fetched_at,
+        ]
+        # 日付と fetched_at 以外がすべて空なら（未同期）書かない
+        if any(v not in (None, "") for v in row[1:-1]):
+            rows.append(row)
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# 同期
+# ---------------------------------------------------------------------------
+def fetch(client: OuraClient, start: date, end: date) -> dict[str, list[dict]]:
+    # end_date の含む/含まないは仕様に明記が無いため、1日先まで要求して day で絞り込む
+    s, e = start.isoformat(), (end + timedelta(days=1)).isoformat()
+    return {
+        "daily_sleep": client.get_collection("daily_sleep", s, e),
+        "daily_readiness": client.get_collection("daily_readiness", s, e),
+        "sleep": client.get_collection("sleep", s, e),
+        "daily_activity": client.get_collection("daily_activity", s, e),
+    }
+
+
+def sync(days: int = 3, *, today: Optional[date] = None, write: bool = True) -> dict:
+    """直近 days 日を取得して oura_daily に upsert する。結果の要約 dict を返す。
+
+    例外: OuraReauthRequired（再認可が必要） / OuraError / Sheets 側の例外
+    """
+    import sheets
+
+    today = today or datetime.now(JST).date()
+    start = today - timedelta(days=days - 1)
+    day_keys = [(start + timedelta(days=i)).isoformat() for i in range(days)]
+
+    client = OuraClient()
+    raw = fetch(client, start, today)
+    fetched_at = datetime.now(JST).strftime("%Y-%m-%d %H:%M")
+    rows = build_rows(raw["daily_sleep"], raw["daily_readiness"], raw["sleep"],
+                      raw["daily_activity"], day_keys, fetched_at)
+
+    have_today_sleep = any(r[0] == today.isoformat() and r[3] not in (None, "") for r in rows)
+    result = {
+        "range": f"{day_keys[0]}〜{day_keys[-1]}",
+        "fetched": {k: len(v) for k, v in raw.items()},
+        "rows": len(rows),
+        "today_sleep": have_today_sleep,
+        "data": rows,
+    }
+    if write and rows:
+        if sheets._connect() is None:
+            raise RuntimeError("スプレッドシートに接続できません（GOOGLE_SHEET_ID / 認証情報）")
+        result.update(sheets.upsert_by_date(sheets.WS_OURA, rows))
+    logger.info("Oura 同期: %s", {k: v for k, v in result.items() if k != "data"})
+    return result
+
+
+def summarize(res: dict) -> str:
+    parts = [f"{res['range']} 取得{res['rows']}日分"]
+    if "appended" in res:
+        parts.append(f"追加{res['appended']}・更新{res['updated']}・変化なし{res['unchanged']}")
+    if not res.get("today_sleep"):
+        parts.append("今朝の睡眠は未同期（Ouraアプリを開くと反映されます）")
+    return " / ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# 失敗通知（systemd timer から実行されたとき用。Bot 外なので Webhook で送る）
+# ---------------------------------------------------------------------------
+def notify_discord(text: str) -> None:
+    url = os.environ.get("OURA_ALERT_WEBHOOK_URL", "").strip()
+    if not url:
+        logger.warning("OURA_ALERT_WEBHOOK_URL 未設定のため通知をスキップ: %s", text)
+        return
+    body = json.dumps({"content": text[:1900]}).encode("utf-8")
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json", "User-Agent": oura_client.user_agent(),
+    })
+    try:
+        urllib.request.urlopen(req, timeout=15).close()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Discord 通知に失敗: %s", type(e).__name__)
+
+
+def failure_message(e: Exception) -> str:
+    if isinstance(e, OuraReauthRequired):
+        return ("⚠️ Oura 同期失敗：**再認可が必要です**。手元PCで `python oura_auth_init.py` を実行し、"
+                f"oura_token.json を VM に置き直してください。（{e}）")
+    return f"⚠️ Oura 同期失敗：{type(e).__name__}: {e}"
+
+
+def main() -> int:
+    from dotenv import load_dotenv
+
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))  # credentials.json の相対パス解決
+    load_dotenv()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    ap = argparse.ArgumentParser(description="Oura → oura_daily 同期")
+    ap.add_argument("--days", type=int, default=3, help="取得日数（初回バックフィルは 90 など）")
+    ap.add_argument("--retry", action="store_true",
+                    help=f"今日の睡眠が未同期なら {RETRY_INTERVAL_SEC // 60} 分おきに最大 {RETRY_MAX} 回再取得")
+    ap.add_argument("--dry-run", action="store_true", help="Sheets に書かず、整形結果を表示")
+    a = ap.parse_args()
+
+    try:
+        for attempt in range(RETRY_MAX + 1):
+            res = sync(a.days, write=not a.dry_run)
+            print(summarize(res))
+            if not a.retry or res["today_sleep"] or attempt == RETRY_MAX:
+                break
+            logger.info("今日の睡眠が未同期。%d 分後に再取得します（%d/%d）",
+                        RETRY_INTERVAL_SEC // 60, attempt + 1, RETRY_MAX)
+            time.sleep(RETRY_INTERVAL_SEC)
+        if a.dry_run:
+            import sheets
+            print(json.dumps(sheets.WORKSHEETS[sheets.WS_OURA], ensure_ascii=False))
+            for r in res["data"]:
+                print(json.dumps(r, ensure_ascii=False))
+        return 0
+    except Exception as e:  # noqa: BLE001
+        logger.exception("Oura 同期に失敗")
+        notify_discord(failure_message(e))
+        return 2 if isinstance(e, OuraReauthRequired) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

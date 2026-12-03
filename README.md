@@ -87,6 +87,11 @@ python main.py
 
 タスクの「完了」列に `TRUE` / `完了` / `✓` などを入れると、朝の「今日やること」一覧から除外される。
 
+## Oura Ring 連携
+
+Oura API v2 から睡眠・Readiness・活動を毎日取得し、`oura_daily` シートに upsert する（1日2回の systemd timer ＋ `/oura sync`）。
+セットアップと検証手順は [docs/oura.md](docs/oura.md)。トークン・client secret はリポジトリに含めない。
+
 ## 今後の TODO
 - [ ] 実際の `credentials.json` + `GOOGLE_SHEET_ID` を入れて本番接続を確認する。
 - [ ] タスクの「完了」操作（現状は手動でシートの状態列を「完了」にする想定）。

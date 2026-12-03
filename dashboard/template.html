@@ -136,6 +136,21 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .grid{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+/* Oura: 系列色（データ可視化の参照パレット slot1–4。light/dark とも検証済み） */
+:root{--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05}}
+:root[data-theme="dark"]{--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05}
+.sec-h{font:600 15px var(--font-head);margin:26px 2px 10px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.sec-h small{font:400 12px var(--font-body);color:var(--muted)}
+.card .mini{font-size:11.5px;color:var(--muted);margin:8px 0 2px}
+.card details{margin-top:8px;font-size:12px;color:var(--muted)}
+.card details summary{cursor:pointer}
+.card details .tbl{overflow-x:auto;max-width:100%}
+.card table{border-collapse:collapse;margin-top:6px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.card th,.card td{padding:3px 8px;text-align:right;border-bottom:1px solid var(--border)}
+.card th:first-child,.card td:first-child{text-align:left}
+.caveat{font-size:12px;color:var(--muted);margin-top:6px}
+.caveat b{color:var(--warn)}
 </style>
 
 <header>
@@ -154,9 +169,14 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   <section class="kpis" id="kpis"></section>
   <section class="grid" id="grid"></section>
 
+  <div id="ouraWrap" hidden>
+    <h2 class="sec-h">Oura Ring <small id="ouraSub">—</small></h2>
+    <section class="grid" id="ouraGrid"></section>
+  </div>
+
   <section class="corr">
     <h2>相関をさがす</h2>
-    <p class="lead">同じ日（または翌日）に両方の記録がある日だけを突き合わせて計算します。相関は因果ではなく、件数が少ないほど当てになりません。</p>
+    <p class="lead">同じ日（または翌日）に両方の記録がある日だけを突き合わせて計算します。<b>相関であり因果ではありません。</b>件数（n）が少ないほど当てにならず、目安として <b>n&lt;21日</b> の間は結論扱いしないでください。Oura の値は「起床した日」の日付で記録されます。</p>
     <div class="corr-controls">
       <label>よこ軸 <select id="xSel"></select></label>
       <label>たて軸 <select id="ySel"></select></label>
@@ -222,12 +242,12 @@ function lineChart(host,pts,opt={}){
   const xs=pts.map(p=>+p.x);
   let ymin=opt.yMin!=null?opt.yMin:Math.min(...pts.map(p=>p.y));
   let ymax=opt.yMax!=null?opt.yMax:Math.max(...pts.map(p=>p.y));
-  if(ymin===ymax){ymin-=1;ymax+=1;}else{const pad=(ymax-ymin)*0.12;ymin-=pad;ymax+=pad;}
-  const X=scale(Math.min(...xs),Math.max(...xs),m.l,VW-m.r);
+  if(ymin===ymax){ymin-=1;ymax+=1;}else if(!opt.exactY){const pad=(ymax-ymin)*0.12;ymin-=pad;ymax+=pad;}
+  const X=scale(opt.xMin!=null?opt.xMin:Math.min(...xs),opt.xMax!=null?opt.xMax:Math.max(...xs),m.l,VW-m.r);
   const Y=scale(ymin,ymax,VH-m.b,m.t);
   const P=pts.map(p=>[X(+p.x),Y(p.y)]);
   const d=P.map((p,i)=>(i?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)).join(" ");
-  const area=d+" L"+(VW-m.r)+" "+(VH-m.b)+" L"+m.l+" "+(VH-m.b)+" Z";
+  const area=d+" L"+P[P.length-1][0].toFixed(1)+" "+(VH-m.b)+" L"+P[0][0].toFixed(1)+" "+(VH-m.b)+" Z";
   // y ticks
   let ticks="";const nt=4;
   for(let i=0;i<=nt;i++){const yv=ymin+(ymax-ymin)*i/nt,y=Y(yv);
@@ -292,6 +312,75 @@ function barChart(host,bars,opt={}){
   });
 }
 
+/* 日別の積み上げ棒（睡眠ステージ）。セグメント間に 2px の面色ギャップ。 */
+function stackChart(host,rows,keys,opt={}){
+  const m={t:14,r:12,b:26,l:36};
+  const tot=r=>keys.reduce((s,k)=>s+(r[k.k]||0),0);
+  const ymax=Math.max(...rows.map(tot),60);
+  const Y=scale(0,ymax,VH-m.b,m.t);
+  const bw=(VW-m.l-m.r)/rows.length,iw=Math.max(2,Math.min(bw*0.72,26));
+  let ticks="";for(let i=0;i<=4;i++){const yv=ymax*i/4,y=Y(yv);
+    ticks+=`<line x1="${m.l}" x2="${VW-m.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--grid)"/>`+
+      `<text x="${m.l-6}" y="${(y+3.5).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--faint)">${(yv/60).toFixed(0)}h</text>`;}
+  let bars="",hits="";
+  rows.forEach((r,i)=>{const cx=m.l+bw*i+bw/2,x=cx-iw/2;let acc=0;
+    keys.forEach((k,j)=>{const v=r[k.k]||0;if(!v)return;const y0=Y(acc),y1=Y(acc+v);acc+=v;
+      const top=j===keys.length-1||!keys.slice(j+1).some(q=>r[q.k]);
+      const h=Math.max(0,y0-y1-(top?0:2));
+      bars+=`<rect x="${x.toFixed(1)}" y="${(y1+(top?0:2)).toFixed(1)}" width="${iw.toFixed(1)}" height="${h.toFixed(1)}" rx="${top?3:0}" fill="${k.color}"/>`;});
+    hits+=`<rect class="hit" data-i="${i}" x="${(m.l+bw*i).toFixed(1)}" y="${m.t}" width="${bw.toFixed(1)}" height="${VH-m.t-m.b}"/>`;});
+  let xl="";[0,Math.floor(rows.length/2),rows.length-1].forEach((i,k)=>{if(i<0||i>=rows.length)return;
+    const x=m.l+bw*i+bw/2,anc=k===0?"start":k===2?"end":"middle";
+    xl+=`<text x="${x.toFixed(1)}" y="${VH-8}" text-anchor="${anc}" font-size="11" fill="var(--faint)">${fmtMD(rows[i]._d)}</text>`;});
+  host.innerHTML=`<svg viewBox="0 0 ${VW} ${VH}" preserveAspectRatio="none" aria-hidden="true">${ticks}${bars}${xl}${hits}</svg><div class="tip"></div>`;
+  const svg=host.querySelector("svg"),tip=host.querySelector(".tip");
+  svg.querySelectorAll("rect.hit").forEach(h=>{
+    h.addEventListener("pointerenter",()=>{const r=rows[+h.dataset.i],rc=svg.getBoundingClientRect();
+      const cx=h.x.baseVal.value+h.width.baseVal.value/2;
+      tip.style.opacity="1";tip.style.left=(cx/VW*rc.width)+"px";tip.style.top=(Y(tot(r))/VH*rc.height)+"px";
+      tip.innerHTML=`<b>${fmtMD(r._d)}（${JA_W[r._d.getDay()]}）</b><br>`+
+        keys.map(k=>`<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${k.color};margin-right:4px"></i>${k.label} ${r[k.k]==null?"—":r[k.k]+"分"}`).join("<br>");});
+    h.addEventListener("pointerleave",()=>tip.style.opacity="0");});
+}
+
+/* 同じ単位の複数系列の折れ線（1軸のみ）。系列はカード下の凡例とツールチップで識別。 */
+function multiLine(host,series,opt={}){
+  const m={t:14,r:14,b:26,l:36};
+  const all=series.flatMap(s=>s.pts);if(!all.length)return;
+  const xs=all.map(p=>+p.x);
+  let ymin=opt.yMin!=null?opt.yMin:Math.min(...all.map(p=>p.y)),ymax=opt.yMax!=null?opt.yMax:Math.max(...all.map(p=>p.y));
+  if(ymin===ymax){ymin-=1;ymax+=1;}
+  const X=scale(Math.min(...xs),Math.max(...xs),m.l,VW-m.r),Y=scale(ymin,ymax,VH-m.b,m.t);
+  let ticks="";for(let i=0;i<=4;i++){const yv=ymin+(ymax-ymin)*i/4,y=Y(yv);
+    ticks+=`<line x1="${m.l}" x2="${VW-m.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--grid)"/>`+
+      `<text x="${m.l-6}" y="${(y+3.5).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--faint)">${Math.round(yv)}</text>`;}
+  let paths="",labs="",dots="";
+  series.forEach((s,si)=>{if(!s.pts.length)return;
+    const d=s.pts.map((p,i)=>(i?"L":"M")+X(+p.x).toFixed(1)+" "+Y(p.y).toFixed(1)).join(" ");
+    paths+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    dots+=`<circle class="cd${si}" r="4" fill="${s.color}" stroke="var(--surface)" stroke-width="1.5" opacity="0"/>`;});
+  const days=[...new Set(xs)].sort((a,b)=>a-b);
+  let xl="";[0,Math.floor(days.length/2),days.length-1].forEach((i,k)=>{const x=X(days[i]),anc=k===0?"start":k===2?"end":"middle";
+    xl+=`<text x="${x.toFixed(1)}" y="${VH-8}" text-anchor="${anc}" font-size="11" fill="var(--faint)">${fmtMD(new Date(days[i]))}</text>`;});
+  host.innerHTML=`<svg viewBox="0 0 ${VW} ${VH}" preserveAspectRatio="none" aria-hidden="true">${ticks}${paths}`+
+    `<line class="cross" y1="${m.t}" y2="${VH-m.b}" stroke="var(--muted)" stroke-width="1" opacity="0"/>${dots}${labs}${xl}`+
+    `<rect class="hit" x="${m.l}" y="${m.t}" width="${VW-m.l-m.r}" height="${VH-m.t-m.b}"/></svg><div class="tip"></div>`;
+  const svg=host.querySelector("svg"),tip=host.querySelector(".tip"),cross=host.querySelector(".cross");
+  host.querySelector(".hit").addEventListener("pointermove",e=>{
+    const rc=svg.getBoundingClientRect(),ux=(e.clientX-rc.left)/rc.width*VW;
+    let best=days[0];days.forEach(d=>{if(Math.abs(X(d)-ux)<Math.abs(X(best)-ux))best=d;});
+    const cx=X(best);cross.setAttribute("x1",cx);cross.setAttribute("x2",cx);cross.setAttribute("opacity","0.5");
+    let html=`<b>${fmtMD(new Date(best))}（${JA_W[new Date(best).getDay()]}）</b>`,topY=VH;
+    series.forEach((s,si)=>{const p=s.pts.find(q=>+q.x===best),c=host.querySelector(".cd"+si);
+      if(p){c.setAttribute("cx",cx);c.setAttribute("cy",Y(p.y));c.setAttribute("opacity","1");topY=Math.min(topY,Y(p.y));}
+      else c.setAttribute("opacity","0");
+      html+=`<br><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${s.color};margin-right:4px"></i>${s.name} ${p?p.y:"—"}`;});
+    tip.style.opacity="1";tip.style.left=(cx/VW*rc.width)+"px";tip.style.top=(topY/VH*rc.height)+"px";tip.innerHTML=html;});
+  host.querySelector(".hit").addEventListener("pointerleave",()=>{tip.style.opacity="0";cross.setAttribute("opacity","0");
+    host.querySelectorAll("[class^=cd]").forEach(c=>c.setAttribute("opacity","0"));});
+}
+const legendHTML=items=>`<div class="legend">`+items.map(i=>`<span><i style="background:${i.color}"></i>${i.label}</span>`).join("")+`</div>`;
+
 /* ---------- build ---------- */
 const ALL={
   weight:recs("体重").map(r=>({_d:r._d,v:num(r["体重kg"])})).filter(r=>r.v!=null).sort((a,b)=>a._d-b._d),
@@ -302,7 +391,14 @@ const ALL={
   coffee:recs("コーヒー").map(r=>({_d:r._d,fast:String(r["空腹時"]).includes("非")?0:(String(r["空腹時"]).includes("空腹")?1:0)})).sort((a,b)=>a._d-b._d),
   focus:recs("集中").map(r=>({_d:r._d,am:num(r["午前"]),pm:num(r["午後"])})).sort((a,b)=>a._d-b._d),
   mood:recs("気分").map(r=>({_d:r._d,v:num(r["スコア"]),note:r["メモ"]})).filter(r=>r.v!=null).sort((a,b)=>a._d-b._d),
+  oura:recs("oura_daily").map(r=>({_d:r._d,
+    score:num(r["sleep_score"]),ready:num(r["readiness_score"]),total:num(r["total_sleep_min"]),
+    eff:num(r["efficiency"]),deep:num(r["deep_min"]),rem:num(r["rem_min"]),light:num(r["light_min"]),
+    awake:num(r["awake_min"]),lat:num(r["latency_min"]),hrv:num(r["avg_hrv"]),rhr:num(r["lowest_hr"]),
+    temp:num(r["temp_deviation"]),steps:num(r["steps"]),bed:r["bedtime_start"],wake:r["bedtime_end"]}))
+    .sort((a,b)=>a._d-b._d),
 };
+const SMALL_N=21; /* これ未満の n は「参考値」扱い */
 const lastRec=new Date(Math.max(...Object.values(ALL).flat().map(r=>+r._d)));
 document.getElementById("lastrec").textContent=fmtMD(lastRec)+"（"+lastRec.getFullYear()+"）";
 
@@ -316,6 +412,10 @@ const METRICS=[
   {k:"fodmap",label:"高FODMAP率"},{k:"gut",label:"腸の不調(平均)"},
   {k:"coffee",label:"コーヒー(杯)"},{k:"fasting",label:"空腹コーヒー(杯)"},
   {k:"awk",label:"中途覚醒(回)"},{k:"weight",label:"体重(kg)"},
+  {k:"o_score",label:"Oura 睡眠スコア"},{k:"o_ready",label:"Oura Readiness"},
+  {k:"o_total",label:"Oura 睡眠時間(h)"},{k:"o_deep",label:"Oura 深い睡眠(分)"},
+  {k:"o_awake",label:"Oura 覚醒時間(分)"},{k:"o_hrv",label:"Oura HRV(ms)"},
+  {k:"o_rhr",label:"Oura 最低心拍(bpm)"},{k:"o_steps",label:"Oura 歩数"},
 ];
 const MLABEL=Object.fromEntries(METRICS.map(m=>[m.k,m.label]));
 function buildDaily(F){
@@ -330,6 +430,12 @@ function buildDaily(F){
   F.mood.forEach(r=>get(r._d).mood=r.v);
   F.coffee.forEach(r=>{const o=get(r._d);o.coffee=(o.coffee||0)+1;o.fasting=(o.fasting||0)+(r.fast?1:0);});
   F.meal.forEach(r=>{const o=get(r._d);(o._m=o._m||[]).push(r.fo==="高"?1:0);});
+  /* Oura は手入力シートと同じ日付キー（YYYY-MM-DD）で結合 */
+  (F.oura||[]).forEach(r=>{const o=get(r._d);
+    if(r.score!=null)o.o_score=r.score;if(r.ready!=null)o.o_ready=r.ready;
+    if(r.total!=null)o.o_total=r.total/60;if(r.deep!=null)o.o_deep=r.deep;
+    if(r.awake!=null)o.o_awake=r.awake;if(r.hrv!=null)o.o_hrv=r.hrv;
+    if(r.rhr!=null)o.o_rhr=r.rhr;if(r.steps!=null)o.o_steps=r.steps;});
   const out=[...m.values()];
   out.forEach(o=>{if(o._st){o.bristol=avg(o._st);delete o._st;}
     if(o._m){o.fodmap=avg(o._m);delete o._m;}});
@@ -385,7 +491,8 @@ function renderCorr(){
       `${MLABEL[xk]}が高い日ほど${lagw}${MLABEL[yk]}は${st.r>0?"高い":"低い"}傾向`;
     read.innerHTML=`<div class="rbig" style="color:${col}">${st.r>0?"+":""}${st.r.toFixed(2)}<small> r</small></div>`+
       `<span class="rtag" style="background:${col};color:#fff">${s}${dir}</span>`+
-      `<div class="rtext">${say}（n=${st.n}日）。相関係数 r は −1〜+1 で、0に近いほど無関係です。</div>`;
+      `<div class="rtext">${say}（n=${st.n}日）。相関係数 r は −1〜+1 で、0に近いほど無関係です。<b>相関であり因果ではありません。</b></div>`+
+      (st.n<SMALL_N?`<div class="caveat"><b>参考値</b>：n=${st.n}日は ${SMALL_N}日未満のため、結論扱いしないでください。</div>`:"");
   }
 }
 
@@ -393,6 +500,10 @@ const CANDS=[
   ["sleep","mood",0],["sleep","focus",0],["sleep","awk",0],["bristol","mood",0],
   ["fodmap","bristol",1],["fodmap","gut",1],["fasting","bristol",1],["fasting","gut",1],
   ["coffee","sleep",0],["weight","sleep",0],["fodmap","mood",1],["coffee","mood",0],
+  /* Oura（Oura の日付＝起床日。前日の行動→その夜の睡眠は lag=1） */
+  ["awk","o_awake",0],["sleep","o_total",0],["coffee","o_deep",1],["coffee","o_score",1],
+  ["fasting","o_hrv",1],["o_score","mood",0],["o_ready","focus",0],["o_hrv","mood",0],
+  ["o_steps","o_deep",1],["fodmap","o_rhr",1],
 ];
 function renderFindings(){
   const rows=[];
@@ -403,7 +514,8 @@ function renderFindings(){
   if(!rows.length){el.innerHTML=`<li style="color:var(--faint)">まだ十分に重なった記録が少なく、はっきりした相関は見つかりませんでした（記録が増えると出てきます）。</li>`;return;}
   el.innerHTML=rows.slice(0,6).map(f=>{const col=corrColor(f.r),dir=f.r>0?"↑ともに":"↓逆向き";
     return `<li><span class="fr" style="color:${col}">${f.r>0?"+":""}${f.r.toFixed(2)}</span>`+
-      `<span>${MLABEL[f.xk]} × ${MLABEL[f.yk]}${f.lag?"（翌日）":""} <span class="fn">${strength(f.r)}${f.r>0?"正":"負"}・${dir}・n=${f.n}</span></span></li>`;}).join("");
+      `<span>${MLABEL[f.xk]} × ${MLABEL[f.yk]}${f.lag?"（翌日）":""} <span class="fn">${strength(f.r)}${f.r>0?"正":"負"}・${dir}・n=${f.n}${f.n<SMALL_N?"・参考値":""}</span></span></li>`;}).join("")+
+    `<li style="color:var(--faint);font-size:12px">いずれも相関であり因果ではありません。n&lt;${SMALL_N}日の組み合わせは参考値です。</li>`;
 }
 
 function render(days){
@@ -494,6 +606,8 @@ function render(days){
       {yMax:5,ticks:5,valueLabels:true,fmtV:v=>r1(v),fmtTip:b=>r1(b.value)+" / 5"});
   }else card("集中力","—","この期間の記録がありません");
 
+  renderOura(F);
+
   /* insights */
   const ins=[];
   if(wDelta!=null)ins.push(`体重は期間で <b>${wDelta>0?'+':''}${wDelta}kg</b>（${w[0].v.toFixed(1)}→${w[w.length-1].v.toFixed(1)}kg）。`);
@@ -502,11 +616,79 @@ function render(days){
   if(lowF!=null)ins.push(`食事の低FODMAP率は <b>${lowF}%</b>。高FODMAPは ${F.meal.filter(r=>r.fo==="高").length}件。`);
   if(F.coffee.length)ins.push(`コーヒーは計 ${F.coffee.length}杯で、空腹時が <b>${Math.round(F.coffee.filter(r=>r.fast).length/F.coffee.length*100)}%</b>。`);
   if(F.mood.length)ins.push(`気分スコアの平均は <b>${r1(avg(F.mood.map(r=>r.v)))}/10</b>（${F.mood.length}日ぶん）。`);
+  const ou=F.oura.filter(r=>r.score!=null);
+  if(ou.length)ins.push(`Oura 睡眠スコアの平均は <b>${Math.round(avg(ou.map(r=>r.score)))}</b>、Readiness は ${(x=>x==null?"—":Math.round(x))(avg(F.oura.map(r=>r.ready)))}（${ou.length}日ぶん）。`);
   document.getElementById("insights").innerHTML=ins.map(t=>`<li>${t}</li>`).join("");
 
   /* correlations */
   curDaily=buildDaily(F);
   renderCorr();renderFindings();
+}
+
+function renderOura(F){
+  const wrap=document.getElementById("ouraWrap"),grid=document.getElementById("ouraGrid");
+  const O=F.oura||[];
+  wrap.hidden=!ALL.oura.length;grid.innerHTML="";
+  if(!ALL.oura.length)return;
+  document.getElementById("ouraSub").textContent=O.length?`${O.length}日・日付は起床日・自動取得`:"この期間の記録がありません";
+  const card=(title,stat,note,extra="")=>{const el=document.createElement("div");el.className="card";
+    el.innerHTML=`<div class="c-top"><h3>${title}</h3><span class="c-stat">${stat}</span></div>`+
+      `<div class="chart"></div><div class="c-note">${note}</div>${extra}`;grid.appendChild(el);
+    return el.querySelector(".chart");};
+  if(!O.length)return;
+
+  // 1) 睡眠ステージ 日別積み上げ
+  const STG=[{k:"deep",label:"深い",color:"var(--s1)"},{k:"rem",label:"レム",color:"var(--s2)"},
+             {k:"light",label:"浅い",color:"var(--s3)"},{k:"awake",label:"覚醒",color:"var(--s4)"}];
+  const st=O.filter(r=>r.total!=null).slice(-60);
+  if(st.length){
+    const recent=st.slice(-14).reverse();
+    const table=`<details><summary>数値で見る（直近${recent.length}日）</summary><div class="tbl"><table><tr><th>日付</th>`+
+      STG.map(k=>`<th>${k.label}</th>`).join("")+`<th>合計睡眠</th></tr>`+
+      recent.map(r=>`<tr><td>${fmtMD(r._d)}</td>`+STG.map(k=>`<td>${r[k.k]??"—"}</td>`).join("")+`<td>${fmtDur(r.total)}</td></tr>`).join("")+
+      `</table></div></details>`;
+    stackChart(card("睡眠ステージ（日別）",fmtDur(avg(st.map(r=>r.total))),
+      `メイン睡眠の内訳（分）・${st.length}日${O.filter(r=>r.total!=null).length>60?"（直近60日）":""}`,legendHTML(STG)+table),st,STG);
+  }else card("睡眠ステージ","—","この期間の睡眠データがありません（Ouraアプリを開くと同期されます）");
+
+  // 2) 睡眠スコア・Readiness（同じ 0–100 スケール → 1軸）
+  const sc=O.filter(r=>r.score!=null).map(r=>({x:r._d,y:r.score})),rd=O.filter(r=>r.ready!=null).map(r=>({x:r._d,y:r.ready}));
+  if(sc.length+rd.length>1){
+    const S=[{name:"睡眠",color:"var(--s1)",pts:sc},{name:"Readiness",color:"var(--s2)",pts:rd}];
+    multiLine(card("睡眠スコア・Readiness",`${sc.length?Math.round(avg(sc.map(p=>p.y))):"—"} / ${rd.length?Math.round(avg(rd.map(p=>p.y))):"—"}`,
+      "平均（睡眠 / Readiness）・0–100",legendHTML([{label:"睡眠スコア",color:"var(--s1)"},{label:"Readiness",color:"var(--s2)"}])),S,{yMin:40,yMax:100});
+  }else card("睡眠スコア・Readiness","—","記録がまだ少なめです");
+
+  // 3) HRV と 4) 最低心拍（単位が違うので別カード）
+  const hv=O.filter(r=>r.hrv!=null);
+  if(hv.length>1)lineChart(card("HRV（睡眠中の平均）",`${Math.round(avg(hv.map(r=>r.hrv)))} ms`,`${hv.length}日・高いほど回復傾向`),
+    hv.map(r=>({x:r._d,y:r.hrv})),{color:"var(--s1)",fmtY:v=>Math.round(v),fmtTip:r=>r.y+" ms"});
+  else card("HRV","—","記録がまだ少なめです");
+  const hr=O.filter(r=>r.rhr!=null);
+  if(hr.length>1)lineChart(card("安静時心拍（睡眠中の最低）",`${Math.round(avg(hr.map(r=>r.rhr)))} bpm`,
+      `${hr.length}日・低いほど回復傾向・算出方法がアプリ表示と異なるため数値がずれることがあります`),
+    hr.map(r=>({x:r._d,y:r.rhr})),{color:"var(--s2)",fmtY:v=>Math.round(v),fmtTip:r=>r.y+" bpm"});
+  else card("安静時心拍","—","記録がまだ少なめです");
+
+  // 5) 体感（手入力の中途覚醒回数）vs 測定（Oura 覚醒時間）— 単位が違うので同じ横軸の上下2段
+  const self=F.sleep.filter(r=>r.awk!=null),meas=O.filter(r=>r.awake!=null);
+  if(self.length+meas.length>1){
+    const xs=[...self,...meas].map(r=>+r._d),xMin=Math.min(...xs),xMax=Math.max(...xs);
+    const {X,Y}=pairUp(buildDaily({...F}),"awk","o_awake",0),pr=pearson(X,Y);
+    const el=document.createElement("div");el.className="card";
+    el.innerHTML=`<div class="c-top"><h3>中途覚醒：体感 vs 測定</h3><span class="c-stat">両方そろった日 ${X.length}日</span></div>`+
+      `<div class="mini">測定：Oura 覚醒時間（分）</div><div class="chart" id="awkM"></div>`+
+      `<div class="mini">体感：手入力の中途覚醒（回）</div><div class="chart" id="awkS"></div>`+
+      `<div class="c-note">${pr.r==null?`まだ比較できるほど重なった日がありません（n=${X.length}）`:
+        `r=${pr.r>0?"+":""}${pr.r.toFixed(2)}（n=${pr.n}日）・相関であり因果ではありません`+(pr.n<SMALL_N?`・<b style="color:var(--warn)">参考値</b>`:"")}</div>`;
+    grid.appendChild(el);
+    if(meas.length)lineChart(el.querySelector("#awkM"),meas.map(r=>({x:r._d,y:r.awake})),
+      {color:"var(--s1)",yMin:0,yMax:Math.ceil(Math.max(...meas.map(r=>r.awake),20)/20)*20,exactY:true,xMin,xMax,fmtY:v=>Math.round(v),fmtTip:r=>r.y+"分 覚醒"});
+    else el.querySelector("#awkM").innerHTML=`<div class="c-note">記録なし</div>`;
+    if(self.length)lineChart(el.querySelector("#awkS"),self.map(r=>({x:r._d,y:r.awk})),
+      {color:"var(--s2)",yMin:0,yMax:Math.ceil(Math.max(...self.map(r=>r.awk),4)/4)*4,exactY:true,xMin,xMax,fmtY:v=>Math.round(v),fmtTip:r=>r.y+"回 起きた"});
+    else el.querySelector("#awkS").innerHTML=`<div class="c-note">記録なし</div>`;
+  }
 }
 
 /* populate correlation selects once */

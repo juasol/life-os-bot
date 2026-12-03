@@ -3,6 +3,10 @@
 .env.*
 !.env.example
 credentials.json
+# Oura OAuth トークン（使い捨て refresh token を含む。VM 上のみ・chmod 600）
+oura_token.json
+oura_token.json.lock
+.oura_token.*.tmp
 
 # ログ
 bot.log

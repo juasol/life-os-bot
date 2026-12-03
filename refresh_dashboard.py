@@ -2,20 +2,22 @@
 """健康ダッシュボードを最新データで作り直す（ワンコマンド）。
 
 手順:
+    0. Oura の直近3日を同期して oura_daily を最新にする（oura_sync.sync。トークンが無い環境では警告のみ）
     1. スプレッドシートの健康タブを読む（既存の sheets.py の接続を再利用・読み取りのみ）
     2. dashboard/template.html のプレースホルダ __DATA__ に流し込む
     3. dashboard/health_dashboard.html を書き出す（※個人データを含むので gitignore 済み）
 
 使い方:
-    python refresh_dashboard.py
+    python refresh_dashboard.py               # Oura 同期してから生成
+    python refresh_dashboard.py --no-oura-sync # 同期せずにシートの内容だけで生成
 
 出力した HTML を Artifact として（再）公開するのは Claude 側の操作。
 """
 
-import csv
 import io
 import json
 import os
+import sys
 
 from dotenv import load_dotenv
 
@@ -31,7 +33,19 @@ OUT = os.path.join(HERE, "dashboard", "health_dashboard.html")
 TABS = [
     sheets.WS_WEIGHT, sheets.WS_SLEEP, sheets.WS_STOOL, sheets.WS_GUT,
     sheets.WS_MEAL, sheets.WS_COFFEE, sheets.WS_FOCUS, sheets.WS_MOOD,
+    sheets.WS_OURA,  # Oura Ring（自動取得）。手入力「睡眠」とは日付キーでテンプレート側で結合
 ]
+
+
+def sync_oura() -> None:
+    """Oura の直近3日を oura_daily に反映する。失敗してもダッシュボード生成は続ける。"""
+    try:
+        import oura_sync
+
+        res = oura_sync.sync(3)
+        print("Oura 同期:", oura_sync.summarize(res))
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ Oura 同期をスキップ（{type(e).__name__}: {e}）。シート上の既存データで生成します。")
 
 
 def collect() -> dict:
@@ -52,6 +66,8 @@ def collect() -> dict:
 
 
 def main() -> None:
+    if "--no-oura-sync" not in sys.argv:
+        sync_oura()
     data = collect()
     blob = json.dumps(data, ensure_ascii=False)
     if "</script" in blob.lower():

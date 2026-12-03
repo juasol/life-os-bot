@@ -8,6 +8,7 @@
     GOOGLE_SHEET_ID    スプレッドシート ID（シート連携実装後に使用）
 """
 
+import asyncio
 import base64
 import calendar
 import json
@@ -23,6 +24,7 @@ import aiohttp
 import discord
 from anthropic import AsyncAnthropic
 from bs4 import BeautifulSoup
+from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
 
@@ -88,6 +90,7 @@ intents = discord.Intents.default()
 intents.message_content = True  # メッセージ本文を読むために必須
 intents.reactions = True  # ✅ リアクション検知のために有効化
 client = discord.Client(intents=intents)
+tree = app_commands.CommandTree(client)  # スラッシュコマンド（/oura sync）
 
 claude = AsyncAnthropic(api_key=ANTHROPIC_API_KEY) if ANTHROPIC_API_KEY else None
 
@@ -1581,6 +1584,11 @@ async def handle_report(message: discord.Message):
     text = message.content.strip()
     today = datetime.now(JST).date()
 
+    if "oura" in text.lower():
+        await message.reply("💍 Oura のデータを同期します…")
+        await message.channel.send(await run_oura_sync())
+        return
+
     if "先月" in text:
         py, pm = (today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)
         start, end = sheets._month_range(py, pm)
@@ -1598,6 +1606,40 @@ async def handle_report(message: discord.Message):
     start = today - timedelta(days=6)
     await message.reply("🩺 直近7日間の体調レポートを作成します…少々お待ちください")
     await send_health_report(start, today, "直近7日間")
+
+
+# ---------------------------------------------------------------------------
+# Oura 同期（/oura sync・「レポート」チャンネルで "oura"）
+# ---------------------------------------------------------------------------
+async def run_oura_sync(days: int = 3) -> str:
+    """oura_sync.sync をスレッドで実行し、Discord 向けの短い結果文を返す。"""
+    import oura_sync
+
+    try:
+        res = await asyncio.to_thread(oura_sync.sync, days)
+        return "✅ Oura 同期：" + oura_sync.summarize(res)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("Oura 同期に失敗: %s", e)
+        return oura_sync.failure_message(e)
+
+
+oura_group = app_commands.Group(name="oura", description="Oura Ring 連携")
+
+
+@oura_group.command(name="sync", description="Oura のデータを再取得して oura_daily を更新")
+@app_commands.describe(days="取得する日数（既定3、最大90）")
+async def oura_sync_command(interaction: discord.Interaction,
+                            days: app_commands.Range[int, 1, 90] = 3):
+    app = await client.application_info()
+    owner_ids = {app.owner.id} | ({m.id for m in app.team.members} if app.team else set())
+    if interaction.user.id not in owner_ids:
+        await interaction.response.send_message("このコマンドは BOT のオーナーのみ使えます。", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    await interaction.followup.send(await run_oura_sync(days), ephemeral=True)
+
+
+tree.add_command(oura_group)
 
 
 # チャンネル名（小文字に正規化）→ ハンドラ
@@ -1695,6 +1737,13 @@ async def on_ready():
     logger.info("ログインしました: %s (id=%s)", client.user, client.user.id)
     await load_profile()
     await load_review_style()
+    # スラッシュコマンドをギルド単位で同期（グローバル同期は反映に時間がかかるため）
+    for guild in client.guilds:
+        try:
+            tree.copy_global_to(guild=guild)
+            await tree.sync(guild=guild)
+        except discord.HTTPException as e:
+            logger.warning("スラッシュコマンド同期に失敗 (%s): %s", guild.name, e)
     if not morning_post.is_running():
         morning_post.start()
     if not night_post.is_running():

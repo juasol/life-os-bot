@@ -1,0 +1,18 @@
+# Oura → oura_daily 同期（oneshot）。oura-sync.timer から起動する。
+# __USER__ / __REPO_DIR__ / __PYTHON__ を VM の実際の値に置き換えてから配置すること
+#   例: __USER__=juasol  __REPO_DIR__=/home/juasol/life-os-bot  __PYTHON__=/home/juasol/life-os-bot/.venv/bin/python
+[Unit]
+Description=Oura Ring daily sync to Google Sheets (oura_daily)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+# 今朝の睡眠が未同期なら 30 分おきに最大 4 回再取得（最大約 2 時間）
+ExecStart=__PYTHON__ __REPO_DIR__/oura_sync.py --retry
+TimeoutStartSec=3h
+# トークンファイルを他ユーザーから読めないように作成
+UMask=0077
+Nice=10
