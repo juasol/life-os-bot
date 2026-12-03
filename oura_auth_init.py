@@ -8,11 +8,12 @@ OAuth2 認可コードフロー + PKCE(S256)。
        - それ以外（例: https://example.com/callback）なら、ページが開けなくても
          アドレスバーのURLをまるごとコピーして貼り付ける
   3. code → トークン交換し oura_token.json を作成（chmod 600）
-  4. personal_info を1回叩いて 200 を確認
+  4. 使う4エンドポイント（daily_sleep / daily_readiness / sleep / daily_activity）を叩いて 200 を確認
+     （daily scope だけで足りるかの実測を兼ねる。表示するのは件数だけ）
 
 必要な .env:
   OURA_CLIENT_ID, OURA_CLIENT_SECRET, OURA_REDIRECT_URI
-  （任意）OURA_SCOPES  既定 "daily personal"
+  （任意）OURA_SCOPES  既定 "daily"
 
 作成した oura_token.json を VM の OURA_TOKEN_FILE の場所へ scp し chmod 600 にする。
 ※ 配置後は手元のファイルを削除すること（refresh token は使い捨てで、VM側で更新されると手元の分は無効になる）。
@@ -34,7 +35,7 @@ load_dotenv()
 
 import oura_client  # noqa: E402
 
-DEFAULT_SCOPES = "daily personal"
+DEFAULT_SCOPES = "daily"
 
 
 def pkce_pair() -> tuple[str, str]:
@@ -130,8 +131,9 @@ def main() -> None:
     oura_client.write_token_atomic(tok, path)
     print(f"\n3) トークンを保存しました: {path}（有効 {tok['expires_in']} 秒）")
 
-    info = oura_client.OuraClient(path).personal_info()
-    print("4) personal_info: 200 OK（取得キー:", ", ".join(sorted(info.keys())), "）")
+    print("4) エンドポイントの疎通確認（直近7日）:")
+    if not oura_client.print_access_check(oura_client.OuraClient(path)):
+        sys.exit(1)
     print("\n次: このファイルを VM に配置（chmod 600）し、手元のコピーは削除してください。")
 
 

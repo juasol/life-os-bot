@@ -40,12 +40,13 @@ Oura API v2 から日次データを取り、Google Sheets の `oura_daily` シ�
      （`long_sleep` が無い日は `sleep` の中で最大）。残りの有効な睡眠は `nap_count` / `nap_min` に集計。
      `deleted` と `rest` は除外。
 3. **`sleep` エンドポイントの scope** — spec の各エンドポイントには scope が書かれていない（security は `OAuth2: []` のみ）。
-   scope 一覧で `daily` = "Daily summaries of sleep, activity and readiness"。→ **`daily` で足りる想定。初回認可後に実測で確認**。
-   `personal_info` の疎通確認用に `personal` も要求する（不要になれば外してよい）。
+   scope 一覧で `daily` = "Daily summaries of sleep, activity and readiness"。   → **`daily` のみを要求する（決定）。足りるかは初回認可時の疎通確認で実測**。
+   `personal`（性別・年齢・身長・体重）はこのシステムで使わないため要求しない。
+   疎通確認は `personal_info` ではなく、実際に使う4エンドポイントを叩いて行う。
 
 **その他、spec で分かったこと**
 
-- scope は現在 **9種類**（`heart_health` が追加）。今回は `daily personal` のみ要求。
+- scope は現在 **9種類**（`heart_health` が追加）。今回は `daily` のみ要求。scope を後から足すときは `OURA_SCOPES` を変えて `oura_auth_init.py` をやり直す。
 - refresh token は**使い捨て**（"The refresh token is single-use"）と認証ドキュメントに明記。
 - PKCE は `code_challenge_method=S256` のみ。`code_verifier` は 43〜128 文字。
 - User-Agent ヘッダーは全リクエストで必須（無いと拒否されうる）。
@@ -63,7 +64,7 @@ Oura API v2 から日次データを取り、Google Sheets の `oura_daily` シ�
 2. 手元の `.env` に `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` / `OURA_REDIRECT_URI`（登録値と**完全一致**）を設定。
 3. `python oura_auth_init.py`
    - localhost の場合は自動で受信。それ以外はリダイレクト後の**アドレスバーのURLを丸ごと貼り付け**。
-   - `oura_token.json` が作られ、`personal_info: 200 OK` と出れば成功。
+   - `oura_token.json` が作られ、4エンドポイントすべてに `OK` と出れば成功（`NG` で 403 なら scope 不足）。
 4. VM へ配置して手元のコピーを消す（refresh token は使い捨て。VM で一度更新されると手元の分は無効）:
    ```bash
    scp oura_token.json VM:~/life-os-bot/oura_token.json
@@ -76,7 +77,7 @@ Oura API v2 から日次データを取り、Google Sheets の `oura_daily` シ�
 
 ```bash
 cd ~/life-os-bot && git pull
-.venv/bin/python oura_client.py                  # personal_info: 200 OK
+.venv/bin/python oura_client.py                  # 4エンドポイントすべて OK
 .venv/bin/python oura_client.py --force-refresh  # refresh token がファイル上で更新された: True
 .venv/bin/python oura_sync.py --dry-run          # シートに書かず整形結果を表示
 .venv/bin/python oura_sync.py                    # 直近3日を upsert

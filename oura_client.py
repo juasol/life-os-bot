@@ -273,8 +273,25 @@ class OuraClient:
                 break
         return out
 
-    def personal_info(self) -> dict:
-        return self.get("/v2/usercollection/personal_info")
+    def check_access(self, days: int = 7) -> list[tuple[str, bool, str]]:
+        """使う4エンドポイントを直近 days 日ぶん叩き、(名前, 成功, 件数 or エラー) を返す。
+
+        疎通確認と「daily scope だけで足りるか」の実測を兼ねる。中身（個人の数値）は返さない。
+        """
+        from datetime import date, timedelta
+
+        end = date.today() + timedelta(days=1)
+        start = end - timedelta(days=days)
+        out = []
+        for name in ("daily_sleep", "daily_readiness", "sleep", "daily_activity"):
+            try:
+                n = len(self.get_collection(name, start.isoformat(), end.isoformat()))
+                out.append((name, True, f"{n}件"))
+            except OuraReauthRequired:
+                raise
+            except OuraError as e:
+                out.append((name, False, str(e)))
+        return out
 
 
 def _cli() -> None:
@@ -295,9 +312,18 @@ def _cli() -> None:
         c.refresh(force=True)
         after = read_token(c.path).get("refresh_token")
         print("refresh token がファイル上で更新された:", before != after)
-    info = c.personal_info()
-    # 個人情報は表示しない（疎通確認のみ）
-    print("personal_info: 200 OK（キー:", ", ".join(sorted(info.keys())), "）")
+    print_access_check(c)
+
+
+def print_access_check(c: "OuraClient") -> bool:
+    """check_access の結果を表示し、すべて成功なら True。"""
+    ok_all = True
+    for name, ok, info in c.check_access():
+        print(f"  {'OK ' if ok else 'NG '} {name:<16} {info}")
+        ok_all &= ok
+    if not ok_all:
+        print("  → 403 のものは scope 不足の可能性。OURA_SCOPES に追加して oura_auth_init.py をやり直してください。")
+    return ok_all
 
 
 if __name__ == "__main__":
