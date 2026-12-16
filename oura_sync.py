@@ -240,6 +240,35 @@ def format_preview(res: dict) -> str:
     return "\n".join(out)
 
 
+BACKFILL_CHUNK_DAYS = 90
+BACKFILL_MAX_CHUNKS = 40          # 最大 約10年
+BACKFILL_STOP_EMPTY_CHUNKS = 2    # 記録の無い区間が 2 回（約180日）続いたら終わり
+
+
+def backfill_all(today: Optional[date] = None, log=print) -> dict:
+    """記録が無くなるところまで、90日ずつ過去へさかのぼって取り込む。
+
+    一度に何年分も取るとメモリの小さい VM に負担がかかるため、区間ごとに取得→書き込みする。
+    リングを長く外していた期間（約180日以上）があると、そこで止まる。
+    """
+    end = today or datetime.now(JST).date()
+    oldest, total, empty = None, 0, 0
+    for _ in range(BACKFILL_MAX_CHUNKS):
+        res = sync(BACKFILL_CHUNK_DAYS, today=end)
+        if res["rows"]:
+            empty = 0
+            total += res["rows"]
+            oldest = min(r[0] for r in res["data"])
+            log(f"  {summarize(res).split(' / 今朝')[0]}")
+        else:
+            empty += 1
+            log(f"  {res['range']} 記録なし")
+            if empty >= BACKFILL_STOP_EMPTY_CHUNKS:
+                break
+        end = end - timedelta(days=BACKFILL_CHUNK_DAYS)
+    return {"oldest": oldest, "days": total}
+
+
 def summarize(res: dict) -> str:
     parts = [f"{res['range']} 取得{res['rows']}日分"]
     if "appended" in res:
@@ -285,9 +314,16 @@ def main() -> int:
     ap.add_argument("--retry", action="store_true",
                     help=f"今日の睡眠が未同期なら {RETRY_INTERVAL_SEC // 60} 分おきに最大 {RETRY_MAX} 回再取得")
     ap.add_argument("--dry-run", action="store_true", help="Sheets に書かず、整形結果を表示")
+    ap.add_argument("--backfill-all", action="store_true",
+                    help="記録が無くなるところまで90日ずつさかのぼって取り込む（初回のみ）")
     a = ap.parse_args()
 
     try:
+        if a.backfill_all:
+            print("さかのぼって取り込みます（90日ずつ。数分かかることがあります）")
+            r = backfill_all()
+            print(f"完了：いちばん古い記録は {r['oldest'] or 'なし'}（記録のあった日 合計 {r['days']} 日）")
+            return 0
         for attempt in range(RETRY_MAX + 1):
             res = sync(a.days, write=not a.dry_run)
             print(summarize(res))
