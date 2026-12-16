@@ -10,6 +10,28 @@ Oura API v2 から日次データを取り、Google Sheets の `oura_daily` シ�
 | `oura_client.py` | API 呼び出し・トークン自動更新（ロック＋アトミック書き込み） | VM |
 | `oura_sync.py` | 直近3日を取得 → 整形 → `oura_daily` に upsert | VM |
 | `deploy/oura-sync.{service,timer}` | 1日2回（7:40 / 12:10 JST）の定期実行 | VM の `/etc/systemd/system/` |
+| `deploy/install_oura_timer.sh` | 上の定期実行を1行で設定する | VM で `bash deploy/install_oura_timer.sh` |
+
+## 用語集（このドキュメントとやり取りで使う言い方）
+
+専門用語は、なるべく右の「やさしい言い方」で書く。
+
+| 専門用語 | やさしい言い方 | 意味 |
+|---|---|---|
+| VM（GCE の仮想マシン） | **Bot のサーバー** | Google Cloud の上で Bot が動いているパソコン（`life-os-bot`） |
+| リポジトリ | **Bot のフォルダ** | `life-os-bot` フォルダ。サーバーでは `/home/lifehack_k/life-os-bot` |
+| ブランチ／チェックアウト | **Oura 対応版**に入れ替える | Oura 連携の変更が入った版（`feature/oura-sync`） |
+| ホームフォルダ（`~`） | **最初の場所** | SSH の画面を開いたときにいる場所 |
+| `.env` | **設定ファイル** | Client ID などを書くファイル。GitHub には上がらない |
+| アクセストークン／`oura_token.json` | **Oura の合鍵ファイル** | Bot が Oura のデータを読むための鍵。自分しか読めない設定（`-rw-------`）にする |
+| refresh（トークン更新） | **合鍵の更新** | 期限（約30日）が来たら新しい合鍵と交換すること。古い合鍵は使えなくなる |
+| コマンド | **命令** | 黒い画面に入力するもの |
+| scope | **読んでよいデータの種類** | 今回は「毎日」（`daily`）だけ |
+| systemd timer | **自動取り込みの予約** | 1日2回（7:40 / 12:10）自動で取り込む仕組み |
+| Webhook | **通知用の URL** | 失敗したときに Discord のチャンネルへ知らせるための URL。チャットに貼らない |
+| upsert | **上書き追加** | 同じ日付の行があれば上書き、無ければ追加（行が増えない） |
+| バックフィル | **過去分の取り込み** | 過去の記録をまとめて取り込むこと |
+| dry-run | **確認用の実行** | スプレッドシートに書かずに、画面に表示するだけの実行 |
 
 ---
 
@@ -90,13 +112,8 @@ cd ~/life-os-bot && git pull
 ## 手順5 定期実行（VM）
 
 ```bash
-sed -e "s#__USER__#$USER#g" -e "s#__REPO_DIR__#$HOME/life-os-bot#g" \
-    -e "s#__PYTHON__#$HOME/life-os-bot/.venv/bin/python#g" \
-    deploy/oura-sync.service | sudo tee /etc/systemd/system/oura-sync.service
-sudo cp deploy/oura-sync.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now oura-sync.timer
-systemctl list-timers oura-sync.timer      # 次回実行時刻
+cd ~/life-os-bot
+bash deploy/install_oura_timer.sh          # 自動取り込みの予約（ユーザー名・フォルダ・Python は自動で調べる）
 sudo systemctl start oura-sync.service     # 手動で1回
 journalctl -u oura-sync.service -n 50
 sudo systemctl restart life-os-bot         # Bot 側の /oura sync を有効化（サービス名は環境に合わせる）
