@@ -45,31 +45,59 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def wait_local_redirect(redirect_uri: str, timeout: int = 300) -> str | None:
-    """redirect_uri が localhost の場合、一時HTTPサーバで1回だけ受け取る。"""
+def is_local_redirect(redirect_uri: str) -> bool:
     u = urllib.parse.urlparse(redirect_uri)
-    if u.scheme != "http" or u.hostname not in ("localhost", "127.0.0.1"):
-        return None
-    got: dict = {}
+    return u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")
 
-    class H(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
-            got["url"] = "http://localhost" + self.path
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write("認可を受け取りました。このタブは閉じてOKです。".encode("utf-8"))
 
-        def log_message(self, *a):
-            pass
+class LocalReceiver:
+    """localhost の redirect URI で認可結果を受け取る一時HTTPサーバ。
 
-    srv = http.server.HTTPServer((u.hostname, u.port or 80), H)
-    srv.timeout = timeout
-    t = threading.Thread(target=srv.handle_request, daemon=True)
-    t.start()
-    t.join(timeout)
-    srv.server_close()
-    return got.get("url")
+    ブラウザを開く「前」に起動しておく（既にログイン済みだと即リダイレクトされるため）。
+    redirect URI と同じパスで code か error を含むリクエストだけを受け付け、
+    favicon など無関係なリクエストは 404 にして待ち続ける。
+    """
+
+    def __init__(self, redirect_uri: str):
+        u = urllib.parse.urlparse(redirect_uri)
+        self.path = u.path or "/"
+        self.got: dict = {}
+        done = threading.Event()
+        self.done = done
+        receiver = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                p = urllib.parse.urlparse(self.path)
+                q = urllib.parse.parse_qs(p.query)
+                if p.path != receiver.path or not ("code" in q or "error" in q):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                receiver.got["url"] = "http://localhost" + self.path
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write("認可を受け取りました。このタブは閉じてOKです。".encode("utf-8"))
+                done.set()
+
+            def log_message(self, *a):
+                pass
+
+        # ポート使用中などはここで例外 → 呼び出し側で手動貼り付けに切り替える
+        self.srv = http.server.HTTPServer((u.hostname, u.port or 80), H)
+        self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.2},
+                                       daemon=True)
+        self.thread.start()
+
+    def wait(self, timeout: int = 300) -> str | None:
+        self.done.wait(timeout)
+        self.close()
+        return self.got.get("url")
+
+    def close(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
 
 
 def main() -> None:
@@ -91,16 +119,23 @@ def main() -> None:
         "code_challenge_method": "S256",
     }, quote_via=urllib.parse.quote)
 
+    # 受信サーバはブラウザを開く前に起動する（ログイン済みだと即座にリダイレクトされるため）
+    receiver = None
+    if is_local_redirect(redirect_uri):
+        try:
+            receiver = LocalReceiver(redirect_uri)
+        except OSError as e:
+            print(f"（localhost の受信サーバを起動できませんでした: {e}。URLの手動貼り付けで続けます）")
+
     print("\n1) 次のURLをブラウザで開き、Oura にログインして許可してください:\n")
     print(url + "\n")
-    with_browser = "--no-browser" not in sys.argv
-    if with_browser:
+    if "--no-browser" not in sys.argv:
         webbrowser.open(url)
 
     redirected = None
-    if urllib.parse.urlparse(redirect_uri).hostname in ("localhost", "127.0.0.1"):
+    if receiver is not None:
         print("localhost で受信待ち中…（5分でタイムアウト。届かなければURLを手で貼り付け）")
-        redirected = wait_local_redirect(redirect_uri)
+        redirected = receiver.wait(300)
     if not redirected:
         redirected = input(
             "2) リダイレクト後のアドレスバーのURL（ページがエラーでもOK）か code を貼り付け:\n> "
