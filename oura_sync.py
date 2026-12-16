@@ -164,13 +164,70 @@ def sync(days: int = 3, *, today: Optional[date] = None, write: bool = True) -> 
         "rows": len(rows),
         "today_sleep": have_today_sleep,
         "data": rows,
+        "raw_sleep": raw["sleep"],
     }
     if write and rows:
         if sheets._connect() is None:
             raise RuntimeError("スプレッドシートに接続できません（GOOGLE_SHEET_ID / 認証情報）")
         result.update(sheets.upsert_by_date(sheets.WS_OURA, rows))
-    logger.info("Oura 同期: %s", {k: v for k, v in result.items() if k != "data"})
+    logger.info("Oura 同期: %s", {k: v for k, v in result.items() if k not in ("data", "raw_sleep")})
     return result
+
+
+_TYPE_JA = {"long_sleep": "メインの睡眠(3時間超)", "sleep": "短い睡眠・昼寝(3時間以下)",
+            "late_nap": "夕方以降の昼寝(翌日扱い)", "deleted": "削除済み", "rest": "誤検出(却下済み)"}
+
+
+def _hm(m) -> str:
+    if m in (None, ""):
+        return "—"
+    m = int(m)
+    return f"{m // 60}時間{m % 60:02d}分"
+
+
+def _v(x, unit: str = "") -> str:
+    return "—" if x in (None, "") else f"{x}{unit}"
+
+
+def format_preview(res: dict) -> str:
+    """--dry-run 用: 1日ずつ、日本語の項目名で表示する（アプリとの見比べ用）。"""
+    import sheets
+
+    H = sheets.WORKSHEETS[sheets.WS_OURA]
+    periods: dict[str, list[dict]] = {}
+    for p in res.get("raw_sleep", []):
+        periods.setdefault(p.get("day"), []).append(p)
+    out = []
+    for row in res["data"]:
+        r = dict(zip(H, row))
+        day = r["date"]
+        out += [
+            "",
+            f"===== {day} =====",
+            f"  睡眠スコア        : {_v(r['sleep_score'])}",
+            f"  Readiness         : {_v(r['readiness_score'])}",
+            f"  合計睡眠時間      : {_hm(r['total_sleep_min'])}",
+            f"  ベッドにいた時間  : {_hm(r['time_in_bed_min'])}",
+            f"  睡眠効率          : {_v(r['efficiency'], '%')}",
+            f"  深い / レム / 浅い: {_hm(r['deep_min'])} / {_hm(r['rem_min'])} / {_hm(r['light_min'])}",
+            f"  目覚めていた時間  : {_hm(r['awake_min'])}",
+            f"  寝つくまで        : {_v(r['latency_min'], '分')}",
+            f"  就寝 → 起床       : {_v(r['bedtime_start'])} → {_v(r['bedtime_end'])}",
+            f"  HRV(平均)         : {_v(r['avg_hrv'], ' ms')}",
+            f"  最低心拍 / 平均心拍: {_v(r['lowest_hr'], ' bpm')} / {_v(r['avg_hr'], ' bpm')}  ※アプリと計算方法が違うためずれることがあります",
+            f"  体温の差          : {_v(r['temp_deviation'], ' ℃')}",
+            f"  昼寝など          : {_v(r['nap_count'], '回')}（{_hm(r['nap_min'])}）",
+            f"  歩数 / 活動カロリー: {_v(r['steps'], '歩')} / {_v(r['active_calories'], ' kcal')}",
+            "  この日に記録された睡眠:",
+        ]
+        ps = sorted(periods.get(day, []), key=lambda p: p.get("bedtime_start") or "")
+        if not ps:
+            out.append("    （なし。Oura アプリを開くと同期されます）")
+        for p in ps:
+            out.append(f"    - {_TYPE_JA.get(p.get('type'), p.get('type'))}: "
+                       f"{_local_hm(p.get('bedtime_start'))} → {_local_hm(p.get('bedtime_end'))}"
+                       f"（睡眠 {_hm(_min(p.get('total_sleep_duration')))}）")
+    return "\n".join(out)
 
 
 def summarize(res: dict) -> str:
@@ -230,14 +287,13 @@ def main() -> int:
                         RETRY_INTERVAL_SEC // 60, attempt + 1, RETRY_MAX)
             time.sleep(RETRY_INTERVAL_SEC)
         if a.dry_run:
-            import sheets
-            print(json.dumps(sheets.WORKSHEETS[sheets.WS_OURA], ensure_ascii=False))
-            for r in res["data"]:
-                print(json.dumps(r, ensure_ascii=False))
+            print(format_preview(res))
+            print("\n（--dry-run: スプレッドシートには書き込んでいません）")
         return 0
     except Exception as e:  # noqa: BLE001
         logger.exception("Oura 同期に失敗")
-        notify_discord(failure_message(e))
+        if not a.dry_run:  # 確認用の実行では Discord に通知しない
+            notify_discord(failure_message(e))
         return 2 if isinstance(e, OuraReauthRequired) else 1
 
 
