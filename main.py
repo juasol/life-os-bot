@@ -8,6 +8,7 @@
     GOOGLE_SHEET_ID    スプレッドシート ID（シート連携実装後に使用）
 """
 
+import asyncio
 import base64
 import calendar
 import json
@@ -23,6 +24,7 @@ import aiohttp
 import discord
 from anthropic import AsyncAnthropic
 from bs4 import BeautifulSoup
+from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
 
@@ -88,6 +90,7 @@ intents = discord.Intents.default()
 intents.message_content = True  # メッセージ本文を読むために必須
 intents.reactions = True  # ✅ リアクション検知のために有効化
 client = discord.Client(intents=intents)
+tree = app_commands.CommandTree(client)  # スラッシュコマンド（/oura sync）
 
 claude = AsyncAnthropic(api_key=ANTHROPIC_API_KEY) if ANTHROPIC_API_KEY else None
 
@@ -1213,18 +1216,42 @@ async def handle_focus(message: discord.Message):
     await message.reply(f"✅ 集中: 午前{am}/午後{pm} を記録しました！")
 
 
+# 睡眠の記録で「前日扱い」にする深夜の境目（この時刻より前の書き込みは前日の睡眠とみなす）
+SLEEP_LATE_POST_CUTOFF_HOUR = 4
+
+
+def _sleep_entry_date(text: str, now: datetime) -> tuple[date, str, str]:
+    """睡眠の記録を何日の分として保存するかを決める。(日付, 日付を除いた本文, 理由) を返す。
+
+    日付は「起きた日」に統一する（Oura の day と同じ基準。日付キーで突き合わせるため）。
+      C: 先頭に日付があればそれを使う（例: "12/16 01:14 07:24 1"）
+      B: 日付が無く、0:00〜3:59 の書き込みなら前日（起きた日のうちに書きそびれて日付をまたいだ場合）
+      それ以外は書き込んだ日
+    """
+    d, rest = _parse_leading_date(text)
+    if d is not None:
+        return d, rest, "指定"
+    if now.hour < SLEEP_LATE_POST_CUTOFF_HOUR:
+        return now.date() - timedelta(days=1), text, "深夜のため前日"
+    return now.date(), text, "当日"
+
+
 async def handle_sleep(message: discord.Message):
-    # 例: "23:30 7:00 2"（就寝 起床 中途覚醒回数）
-    times = re.findall(r"\d{1,2}:\d{2}", message.content)
+    # 例: "23:30 7:00 2"（就寝 起床 中途覚醒回数）/ "12/16 01:14 07:24 1"（日付を指定）
+    entry_date, body, how = _sleep_entry_date(message.content, datetime.now(JST))
+    times = re.findall(r"\d{1,2}:\d{2}", body)
     if len(times) < 2:
-        await message.reply("就寝・起床時刻を送ってください（例: 23:30 7:00 2）")
+        await message.reply("就寝・起床時刻を送ってください（例: 23:30 7:00 2 ／ 日付指定: 12/16 23:30 7:00 2）")
         return
-    rest = re.sub(r"\d{1,2}:\d{2}", "", message.content)
+    rest = re.sub(r"\d{1,2}:\d{2}", "", body)
     awak = re.findall(r"\d+", rest)
     awakenings = int(awak[0]) if awak else 0
-    sheets.record_sleep(times[0], times[1], awakenings)
+    sheets.record_sleep(times[0], times[1], awakenings,
+                        when=datetime.combine(entry_date, time(0, 0)))
+    note = "（深夜の書き込みのため前日の分として記録）" if how == "深夜のため前日" else ""
     await message.reply(
-        f"✅ 睡眠 {times[0]}→{times[1]}（中途覚醒{awakenings}回）を記録しました！"
+        f"✅ {entry_date.month}/{entry_date.day} の睡眠 {times[0]}→{times[1]}"
+        f"（中途覚醒{awakenings}回）を記録しました！{note}"
     )
 
 
@@ -1581,6 +1608,11 @@ async def handle_report(message: discord.Message):
     text = message.content.strip()
     today = datetime.now(JST).date()
 
+    if "oura" in text.lower():
+        await message.reply("💍 Oura のデータを同期します…")
+        await message.channel.send(await run_oura_sync())
+        return
+
     if "先月" in text:
         py, pm = (today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)
         start, end = sheets._month_range(py, pm)
@@ -1598,6 +1630,40 @@ async def handle_report(message: discord.Message):
     start = today - timedelta(days=6)
     await message.reply("🩺 直近7日間の体調レポートを作成します…少々お待ちください")
     await send_health_report(start, today, "直近7日間")
+
+
+# ---------------------------------------------------------------------------
+# Oura 同期（/oura sync・「レポート」チャンネルで "oura"）
+# ---------------------------------------------------------------------------
+async def run_oura_sync(days: int = 3) -> str:
+    """oura_sync.sync をスレッドで実行し、Discord 向けの短い結果文を返す。"""
+    import oura_sync
+
+    try:
+        res = await asyncio.to_thread(oura_sync.sync, days)
+        return "✅ Oura 同期：" + oura_sync.summarize(res)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("Oura 同期に失敗: %s", e)
+        return oura_sync.failure_message(e)
+
+
+oura_group = app_commands.Group(name="oura", description="Oura Ring 連携")
+
+
+@oura_group.command(name="sync", description="Oura のデータを再取得して oura_daily を更新")
+@app_commands.describe(days="取得する日数（既定3、最大90）")
+async def oura_sync_command(interaction: discord.Interaction,
+                            days: app_commands.Range[int, 1, 90] = 3):
+    app = await client.application_info()
+    owner_ids = {app.owner.id} | ({m.id for m in app.team.members} if app.team else set())
+    if interaction.user.id not in owner_ids:
+        await interaction.response.send_message("このコマンドは BOT のオーナーのみ使えます。", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    await interaction.followup.send(await run_oura_sync(days), ephemeral=True)
+
+
+tree.add_command(oura_group)
 
 
 # チャンネル名（小文字に正規化）→ ハンドラ
@@ -1695,6 +1761,13 @@ async def on_ready():
     logger.info("ログインしました: %s (id=%s)", client.user, client.user.id)
     await load_profile()
     await load_review_style()
+    # スラッシュコマンドをギルド単位で同期（グローバル同期は反映に時間がかかるため）
+    for guild in client.guilds:
+        try:
+            tree.copy_global_to(guild=guild)
+            await tree.sync(guild=guild)
+        except discord.HTTPException as e:
+            logger.warning("スラッシュコマンド同期に失敗 (%s): %s", guild.name, e)
     if not morning_post.is_running():
         morning_post.start()
     if not night_post.is_running():
