@@ -1216,18 +1216,42 @@ async def handle_focus(message: discord.Message):
     await message.reply(f"✅ 集中: 午前{am}/午後{pm} を記録しました！")
 
 
+# 睡眠の記録で「前日扱い」にする深夜の境目（この時刻より前の書き込みは前日の睡眠とみなす）
+SLEEP_LATE_POST_CUTOFF_HOUR = 4
+
+
+def _sleep_entry_date(text: str, now: datetime) -> tuple[date, str, str]:
+    """睡眠の記録を何日の分として保存するかを決める。(日付, 日付を除いた本文, 理由) を返す。
+
+    日付は「起きた日」に統一する（Oura の day と同じ基準。日付キーで突き合わせるため）。
+      C: 先頭に日付があればそれを使う（例: "12/16 01:14 07:24 1"）
+      B: 日付が無く、0:00〜3:59 の書き込みなら前日（起きた日のうちに書きそびれて日付をまたいだ場合）
+      それ以外は書き込んだ日
+    """
+    d, rest = _parse_leading_date(text)
+    if d is not None:
+        return d, rest, "指定"
+    if now.hour < SLEEP_LATE_POST_CUTOFF_HOUR:
+        return now.date() - timedelta(days=1), text, "深夜のため前日"
+    return now.date(), text, "当日"
+
+
 async def handle_sleep(message: discord.Message):
-    # 例: "23:30 7:00 2"（就寝 起床 中途覚醒回数）
-    times = re.findall(r"\d{1,2}:\d{2}", message.content)
+    # 例: "23:30 7:00 2"（就寝 起床 中途覚醒回数）/ "12/16 01:14 07:24 1"（日付を指定）
+    entry_date, body, how = _sleep_entry_date(message.content, datetime.now(JST))
+    times = re.findall(r"\d{1,2}:\d{2}", body)
     if len(times) < 2:
-        await message.reply("就寝・起床時刻を送ってください（例: 23:30 7:00 2）")
+        await message.reply("就寝・起床時刻を送ってください（例: 23:30 7:00 2 ／ 日付指定: 12/16 23:30 7:00 2）")
         return
-    rest = re.sub(r"\d{1,2}:\d{2}", "", message.content)
+    rest = re.sub(r"\d{1,2}:\d{2}", "", body)
     awak = re.findall(r"\d+", rest)
     awakenings = int(awak[0]) if awak else 0
-    sheets.record_sleep(times[0], times[1], awakenings)
+    sheets.record_sleep(times[0], times[1], awakenings,
+                        when=datetime.combine(entry_date, time(0, 0)))
+    note = "（深夜の書き込みのため前日の分として記録）" if how == "深夜のため前日" else ""
     await message.reply(
-        f"✅ 睡眠 {times[0]}→{times[1]}（中途覚醒{awakenings}回）を記録しました！"
+        f"✅ {entry_date.month}/{entry_date.day} の睡眠 {times[0]}→{times[1]}"
+        f"（中途覚醒{awakenings}回）を記録しました！{note}"
     )
 
 
