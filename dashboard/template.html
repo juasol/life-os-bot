@@ -610,7 +610,7 @@ function render(days){
   if(F.meal.length){
     const wk=weekly(F.meal).map(b=>({x:b.d,y:Math.round(b.items.filter(r=>r.fo==="低").length/b.items.length*100)}));
     if(wk.length>1)lineChart(card("低FODMAP率（週ごと）",`${lowF}%`,`食事 ${F.meal.length}件・週平均`),
-      wk,{yMin:0,yMax:100,fmtY:v=>v.toFixed(0)+"%",fmtTip:r=>r.y+"% 低FODMAP",color:"var(--accent)"});
+      wk,{yMin:0,yMax:100,exactY:true,fmtY:v=>v.toFixed(0)+"%",fmtTip:r=>r.y+"% 低FODMAP",color:"var(--accent)"});
     else barChart(card("低FODMAP率（週ごと）",`${lowF}%`,`食事 ${F.meal.length}件`),
       wk.map(r=>({label:fmtMD(r.x),value:r.y})),{yMax:100,valueLabels:true,fmtV:v=>v+"%"});
   }else card("低FODMAP率","—","この期間の記録がありません");
