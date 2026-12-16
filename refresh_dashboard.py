@@ -6,6 +6,7 @@
     1. スプレッドシートの健康タブを読む（既存の sheets.py の接続を再利用・読み取りのみ）
     2. dashboard/template.html のプレースホルダ __DATA__ に流し込む
     3. dashboard/health_dashboard.html を書き出す（※個人データを含むので gitignore 済み）
+       Claude のページとして開くと、表示時に Google Sheets 連携でシートの最新を読み直す（読めなければ埋め込んだデータで表示）
 
 使い方:
     python refresh_dashboard.py               # Oura 同期してから生成
@@ -17,6 +18,7 @@
 import io
 import json
 import os
+import re
 import sys
 
 from dotenv import load_dotenv
@@ -78,7 +80,11 @@ def main() -> None:
     if "__DATA__" not in tpl:
         raise SystemExit("テンプレートにプレースホルダ __DATA__ が見つかりません。")
 
-    html = tpl.replace("__DATA__", blob)
+    # ページを開いたときに最新を読みに行くスプレッドシート（ID は権限がないと開けない番号で、秘密ではない）
+    sheet_id = os.getenv("GOOGLE_SHEET_ID", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,}", sheet_id):
+        sheet_id = "__SHEET_ID__"  # 不明なら自動読み込みは無効（保存時点のデータで表示）
+    html = tpl.replace('"__SHEET_ID__"', json.dumps(sheet_id)).replace("__DATA__", blob)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with io.open(OUT, "w", encoding="utf-8") as f:
         f.write(html)

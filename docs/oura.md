@@ -132,21 +132,20 @@ sudo systemctl restart life-os-bot         # Bot 側の /oura sync を有効化�
 相関には Oura 項目を追加し、常に n と「相関であり因果ではない」を表示。**n<21日は「参考値」**と表示する。
 「主な相関」の一覧からは「睡眠時間（手入力）× Oura 睡眠時間」を外している（同じ睡眠を2通りで測った組なので似ていて当然。散布図では選べる）。
 
-### からだログの更新（いつでもこの3つ）
+### からだログの更新
 
-ページ下の「このページを最新にするには」にも同じ内容を載せている。
+**ふだんは何もしなくてよい。** からだログ（https://claude.ai/artifact/QCg56PQjorewoGRvspC5q1 ・非公開）は、
+開いたときに Claude の Google Sheets 連携（開いた本人の権限）でスプレッドシートの最新を読み直す。
+最初の1回だけ「Google Sheets の読み取りを許可するか」を聞かれるので「許可」。
+ページ上部の点が緑で「スプレッドシートの最新を表示中」なら最新。読めないときは保存時点のデータで表示し、理由と「再読み込み」ボタンを出す。
 
-1. **Bot のサーバー**の SSH 画面で、1行ずつ入力
-   ```
-   cd ~/life-os-bot
-   python3 refresh_dashboard.py
-   ```
-2. SSH 画面右上の「**ファイルをダウンロード**」に次を貼ってダウンロード
-   ```
-   /home/lifehack_k/life-os-bot/dashboard/health_dashboard.html
-   ```
-3. Claude のチャットにそのファイルを添付して「**からだログ更新して**」と送る
-   （ページ https://claude.ai/artifact/QCg56PQjorewoGRvspC5q1 を上書き。URL は同じ・非公開のまま）
+読めないときの順番（ページ下の「データの更新について」にも同じ内容）:
+
+1. 「再読み込み」を押す。許可を求められたら「許可」
+2. claude.ai の 設定 → コネクタ で Google Sheets が接続済みか確認
+3. 最後の手段（手動）: Bot のサーバーで `cd ~/life-os-bot` → `python3 refresh_dashboard.py`、
+   SSH 画面の「ファイルをダウンロード」で `/home/lifehack_k/life-os-bot/dashboard/health_dashboard.html` を取り、
+   Claude のチャットに添付して「からだログ更新して」（グラフの作りを変えたときもこの手順で再公開する）
 
 ---
 
