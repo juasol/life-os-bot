@@ -19,6 +19,8 @@ OAuth2 認可コードフロー + PKCE(S256)。
 ※ 配置後は手元のファイルを削除すること（refresh token は使い捨てで、VM側で更新されると手元の分は無効になる）。
 """
 
+from __future__ import annotations  # Python 3.9 以前でも "str | None" の型注釈で落ちないように
+
 import base64
 import hashlib
 import http.server
