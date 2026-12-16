@@ -130,6 +130,23 @@ sudo systemctl restart life-os-bot         # Bot 側の /oura sync を有効化�
 
 追加したグラフ: 睡眠ステージ日別積み上げ／睡眠スコア・Readiness／HRV／安静時心拍（最低）／中途覚醒の体感 vs 測定。
 相関には Oura 項目を追加し、常に n と「相関であり因果ではない」を表示。**n<21日は「参考値」**と表示する。
+「主な相関」の一覧からは「睡眠時間（手入力）× Oura 睡眠時間」を外している（同じ睡眠を2通りで測った組なので似ていて当然。散布図では選べる）。
+
+### からだログの更新（いつでもこの3つ）
+
+ページ下の「このページを最新にするには」にも同じ内容を載せている。
+
+1. **Bot のサーバー**の SSH 画面で、1行ずつ入力
+   ```
+   cd ~/life-os-bot
+   python3 refresh_dashboard.py
+   ```
+2. SSH 画面右上の「**ファイルをダウンロード**」に次を貼ってダウンロード
+   ```
+   /home/lifehack_k/life-os-bot/dashboard/health_dashboard.html
+   ```
+3. Claude のチャットにそのファイルを添付して「**からだログ更新して**」と送る
+   （ページ https://claude.ai/artifact/QCg56PQjorewoGRvspC5q1 を上書き。URL は同じ・非公開のまま）
 
 ---
 

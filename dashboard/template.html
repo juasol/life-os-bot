@@ -102,6 +102,11 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   background:var(--accent);margin-top:7px}
 .foot{color:var(--faint);font-size:12px;margin-top:22px;text-align:center}
 .foot b{color:var(--muted);font-weight:600}
+.howto{max-width:640px;margin:10px auto 0;font-size:12.5px;color:var(--muted)}
+.howto summary{cursor:pointer;text-align:center;color:var(--faint)}
+.howto ol{margin:10px 0 0;padding-left:20px;display:grid;gap:8px;line-height:1.6}
+.howto code{font-size:11.5px;background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:1px 5px;word-break:break-all}
+.howto p{margin:8px 0 0}
 
 /* correlations */
 .corr{background:var(--surface);border:1px solid var(--border);border-radius:14px;
@@ -198,6 +203,15 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
     <ul id="insights"></ul>
   </section>
   <p class="foot">Life OS bot の記録より生成 ・ 最終記録 <b id="lastrec">—</b> ・ 自分用の健康ログ</p>
+  <details class="howto">
+    <summary>このページを最新にするには</summary>
+    <ol>
+      <li><b>Bot のサーバー</b>の SSH 画面で、1行ずつ入力：<br><code>cd ~/life-os-bot</code><br><code>python3 refresh_dashboard.py</code></li>
+      <li>SSH 画面右上の「ファイルをダウンロード」に次を貼ってダウンロード：<br><code>/home/lifehack_k/life-os-bot/dashboard/health_dashboard.html</code></li>
+      <li>Claude のチャットにそのファイルを添付して「からだログ更新して」と送る（URL は同じ・非公開のまま）</li>
+    </ol>
+    <p>くわしくは GitHub の <code>docs/oura.md</code>「からだログの更新」。</p>
+  </details>
 </main>
 
 <script>
@@ -216,6 +230,7 @@ function sleepMin(bed,wake){const b=hm(bed),w=hm(wake);if(b==null||w==null)retur
 function fmtDur(mins){if(mins==null)return"—";const h=Math.floor(mins/60),m=Math.round(mins%60);
   return h+"時間"+String(m).padStart(2,"0")+"分";}
 function fmtMD(dt){return(dt.getMonth()+1)+"/"+dt.getDate();}
+function fmtYMD(dt){return dt.getFullYear()+"/"+fmtMD(dt);}
 const num=v=>{const n=parseFloat(String(v).replace(/[^\d.\-]/g,""));return isFinite(n)?n:null;};
 function avg(a){const v=a.filter(x=>x!=null);return v.length?v.reduce((s,x)=>s+x,0)/v.length:null;}
 const r1=x=>x==null?null:Math.round(x*10)/10;
@@ -500,8 +515,9 @@ const CANDS=[
   ["sleep","mood",0],["sleep","focus",0],["sleep","awk",0],["bristol","mood",0],
   ["fodmap","bristol",1],["fodmap","gut",1],["fasting","bristol",1],["fasting","gut",1],
   ["coffee","sleep",0],["weight","sleep",0],["fodmap","mood",1],["coffee","mood",0],
+  /* 「睡眠時間 × Oura 睡眠時間」は同じ睡眠を2通りで測った組で、似ていて当然なので一覧から除外（散布図では選べる）*/
   /* Oura（Oura の日付＝起床日。前日の行動→その夜の睡眠は lag=1） */
-  ["awk","o_awake",0],["sleep","o_total",0],["coffee","o_deep",1],["coffee","o_score",1],
+  ["awk","o_awake",0],["coffee","o_deep",1],["coffee","o_score",1],
   ["fasting","o_hrv",1],["o_score","mood",0],["o_ready","focus",0],["o_hrv","mood",0],
   ["o_steps","o_deep",1],["fodmap","o_rhr",1],
 ];
@@ -522,7 +538,7 @@ function render(days){
   const F={}; for(const k in ALL)F[k]=inRange(ALL[k],days);
   const span=[...Object.values(F).flat().map(r=>+r._d)];
   const minD=span.length?new Date(Math.min(...span)):lastRec;
-  document.getElementById("period").textContent=fmtMD(minD)+" 〜 "+fmtMD(lastRec)+"・"+Object.values(F).flat().length+"件";
+  document.getElementById("period").textContent=fmtYMD(minD)+" 〜 "+fmtYMD(lastRec)+"・"+Object.values(F).flat().length+"件";
 
   /* KPIs */
   const w=F.weight,wDelta=w.length>1?r1(w[w.length-1].v-w[0].v):null;
