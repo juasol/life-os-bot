@@ -20,8 +20,8 @@
   daily_activity  : day, steps, active_calories
 
 メイン睡眠の判定:
-  type が long_sleep / sleep のうち、long_sleep を優先し、その中で total_sleep_duration 最大の1件。
-  それ以外の有効な睡眠（sleep / late_nap）は nap_count / nap_min に集計。
+  type が long_sleep（3時間超）のうち total_sleep_duration 最大の1件。long_sleep が無い日はメイン無し。
+  それ以外の有効な睡眠（sleep / late_nap / 2つ目以降の long_sleep）は nap_count / nap_min に集計。
   deleted（ユーザー削除）と rest（誤検出として却下）は除外。
 """
 
@@ -54,7 +54,12 @@ RETRY_MAX = 4
 # 整形
 # ---------------------------------------------------------------------------
 def _min(sec) -> Optional[int]:
-    return None if sec is None else int(round(sec / 60))
+    """秒 → 分（0.5 は切り上げ。アプリ表示と合わせる）。
+
+    Oura は30秒単位なので「186.5分」のような値が頻出する。Python の round() は
+    0.5 を偶数側に丸める（186.5 → 186）ため、アプリ（187）と1分ずれていた。
+    """
+    return None if sec is None else int(sec / 60 + 0.5)
 
 
 def _local_hm(ts) -> str:
@@ -68,12 +73,16 @@ def _local_hm(ts) -> str:
 
 
 def pick_main_sleep(periods: list[dict]) -> tuple[Optional[dict], list[dict]]:
-    """その日の sleep ドキュメント群から (メイン睡眠, その他の有効睡眠) を返す。"""
+    """その日の sleep ドキュメント群から (メイン睡眠, その他の有効睡眠) を返す。
+
+    メイン睡眠は long_sleep（3時間超）だけから選ぶ（2026-12-16 決定・B案）。
+    long_sleep が無い日はメイン無し（睡眠の列は空）とし、短い睡眠はすべて昼寝として数える。
+    → 夜の睡眠が未同期・未装着の日に、昼寝が「その日の睡眠」として混ざらないようにする。
+    """
     valid = [p for p in periods if p.get("type") in VALID_SLEEP_TYPES]
     if not valid:
         return None, []
-    cands = [p for p in valid if p.get("type") == "long_sleep"] or \
-            [p for p in valid if p.get("type") == "sleep"]
+    cands = [p for p in valid if p.get("type") == "long_sleep"]
     if not cands:
         return None, valid
     main = max(cands, key=lambda p: p.get("total_sleep_duration") or 0)
@@ -130,8 +139,9 @@ def build_rows(daily_sleep: list[dict], readiness: list[dict], sleep: list[dict]
 # 同期
 # ---------------------------------------------------------------------------
 def fetch(client: OuraClient, start: date, end: date) -> dict[str, list[dict]]:
-    # end_date の含む/含まないは仕様に明記が無いため、1日先まで要求して day で絞り込む
-    s, e = start.isoformat(), (end + timedelta(days=1)).isoformat()
+    # 範囲の端の扱いは仕様に明記が無い。実測（2026-12-16）では sleep / daily_activity が
+    # start_date の日の分を返さなかったため、前後1日ずつ広げて要求し、day で絞り込む。
+    s, e = (start - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()
     return {
         "daily_sleep": client.get_collection("daily_sleep", s, e),
         "daily_readiness": client.get_collection("daily_readiness", s, e),

@@ -26,7 +26,9 @@ Oura API v2 から日次データを取り、Google Sheets の `oura_daily` シ�
 | `sleep` | `day`, `type`, `total_sleep_duration`, `time_in_bed`, `deep_sleep_duration`, `rem_sleep_duration`, `light_sleep_duration`, `awake_time`, `latency`, `efficiency`, `bedtime_start`, `bedtime_end`, `average_hrv`, `lowest_heart_rate`, `average_heart_rate` | 時間系は**秒**（シートには分で保存） |
 | `daily_activity` | `day`, `steps`, `active_calories` | 歩 / kcal |
 
-クエリは `start_date` / `end_date`（`YYYY-MM-DD`）と `next_token`（ページング）。`end_date` を含むかどうかは仕様に書かれていないため、**1日先まで要求して `day` で絞り込む**。
+クエリは `start_date` / `end_date`（`YYYY-MM-DD`）と `next_token`（ページング）。範囲の端の扱いは仕様に書かれていない。実測（2026-12-16）で `sleep` と `daily_activity` が **`start_date` の日の分を返さなかった**ため、**前後1日ずつ広げて要求し、`day` で絞り込む**。
+
+時間（秒）→ 分の変換は **0.5 を切り上げ**（Oura は30秒単位で、Python の `round()` だとアプリ表示と1分ずれたため。2026-12-16 実測）。
 
 **確認事項への回答**
 
@@ -36,9 +38,9 @@ Oura API v2 から日次データを取り、Google Sheets の `oura_daily` シ�
 2. **メイン睡眠の判別** — `sleep.type` の enum は `deleted` / `sleep` / `long_sleep` / `late_nap` / `rest`。
    - `long_sleep` = 3時間超で自動的に日次スコアに入る睡眠、`sleep` = 15分〜3時間の確認済み睡眠/昼寝、
      `late_nap` = 18時以降に終わった昼寝（翌日のスコアに入る）、`deleted` = ユーザー削除、`rest` = 誤検出として却下。
-   - **実装**: `long_sleep` を優先し、その中で `total_sleep_duration` が最大の1件をメイン睡眠とする
-     （`long_sleep` が無い日は `sleep` の中で最大）。残りの有効な睡眠は `nap_count` / `nap_min` に集計。
-     `deleted` と `rest` は除外。
+   - **実装（2026-12-16 B案に決定）**: メイン睡眠は `long_sleep` の中で `total_sleep_duration` が最大の1件だけ。
+     **`long_sleep` が無い日はメイン無し**（睡眠の列は空）とし、短い睡眠はすべて `nap_count` / `nap_min` に集計。
+     夜の睡眠が未同期・未装着の日に、昼寝が「その日の睡眠」として混ざるのを防ぐため。`deleted` と `rest` は除外。
 3. **`sleep` エンドポイントの scope** — spec の各エンドポイントには scope が書かれていない（security は `OAuth2: []` のみ）。
    scope 一覧で `daily` = "Daily summaries of sleep, activity and readiness"。   → **`daily` のみを要求する（決定）。足りるかは初回認可時の疎通確認で実測**。
    `personal`（性別・年齢・身長・体重）はこのシステムで使わないため要求しない。
@@ -140,7 +142,10 @@ fetched_at 以外が同じなら書き込まない。値は RAW で書く（Shee
 - [x] `daily` scope だけで `/sleep` が 200 になるか → **なる**（4エンドポイントとも 200。2026-12-16）
 - [ ] バックフィルで何日前まで遡れるか（`--days 90` の結果の最古日）
 - [ ] 昼寝がある日の `nap_count` と、アプリでの昼寝の扱いが一致するか
-- [ ] 直近1日の睡眠スコア・Readiness・合計睡眠・ステージ・HRV・歩数がアプリ表示と一致するか
+- [x] 直近1日の睡眠スコア・Readiness・合計睡眠・ステージ・HRV がアプリ表示と一致するか（2026-12-16）
+  → 一致。ステージで1分ずれた件は丸め方の違いで、修正済み。平均心拍・体温はアプリが少ない桁で表示しているだけ
+- [ ] 歩数・活動カロリーが前日分でアプリと一致するか（当日分は Oura のサーバーへの反映が遅れるため比較対象外。
+  アプリの大きい kcal は合計消費カロリーで、シートの `active_calories` とは別物）
 - [ ] アクセストークンの `expires_in`（実際の有効期間）を確認し、期限切れ後も timer が自動更新し続けるか
   → `expires_in` は **2591999 秒（約30日）**と確認済み（2026-12-16）。自動更新の継続は運用で確認
 - [ ] 手入力「睡眠」シートの日付が起床日基準か（体感 vs 測定・相関の結合キーの前提）
