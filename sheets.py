@@ -725,7 +725,13 @@ def upsert_by_date(sheet_name: str, rows: list[list]) -> dict:
         ws.batch_update(updates, value_input_option="RAW")
     if appends:
         appends.sort(key=lambda r: r[0])
+        existing_max = max((k for k, v in index.items() if v != -1), default="")
         ws.append_rows(appends, value_input_option="RAW")
+        # 過去分（バックフィル）を後から足すと日付順が崩れるので、そのときだけ日付で並べ直す。
+        # 日付は "YYYY-MM-DD" の文字列なので文字列順＝日付順。
+        if existing_max and appends[0][0] < existing_max:
+            last_row = len(values) + len(appends)
+            ws.sort((1, "asc"), range=f"A2:{rowcol_to_a1(last_row, width)}")
     return {"updated": len(updates), "appended": len(appends), "unchanged": unchanged}
 
 
